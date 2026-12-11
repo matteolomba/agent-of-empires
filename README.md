@@ -124,3 +124,16 @@ One file, `src/tui/hyperlink.rs`, contains code derived from
 [herdr](https://github.com/herdrdev/herdr) under the Apache License 2.0. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
 [licenses/Apache-2.0.txt](licenses/Apache-2.0.txt).
+
+## regia fork
+
+This is [`matteolomba/agent-of-empires`](https://github.com/matteolomba/agent-of-empires),
+a fork used to build **regia v2**: a herdr-backed session backend, a first-class `omp`
+profile and the regia board/approval/automation modules inside the daemon. The plan lives
+in the `ambiente` repository under
+`openspec/changes/regia-v2-aoe-herdr`.
+
+- Upstream base: `agent-of-empires/agent-of-empires` at commit `5b75aef` (2026-12-11)
+- Development branch: `regia-herdr-backend`
+- Build and test on Linux or WSL2 only (upstream supports Windows through WSL2); the
+  fork's CI workflow runs build + test on Ubuntu.
