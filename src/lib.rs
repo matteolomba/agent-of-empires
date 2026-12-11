@@ -13,6 +13,8 @@ pub mod events;
 pub mod file_watch;
 pub mod git;
 pub mod github;
+#[cfg(unix)]
+pub mod herdr;
 pub mod hooks;
 pub mod json_probe;
 pub mod logging;
