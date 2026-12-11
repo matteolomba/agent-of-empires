@@ -1,0 +1,37 @@
+# Sviluppo del fork regia
+
+Fatti verificati il 2026-12-11/12 sulla macchina Windows con WSL2 (Ubuntu 24.04).
+
+## Dove si compila
+
+- **Solo Linux o WSL2.** Upstream supporta Windows attraverso WSL2 soltanto; una build
+  nativa Windows MSVC non compila (362 errori: API solo Unix come `nix`, `libc`,
+  `std::os::unix`, `UnixStream`). Non perdere tempo a risolverla.
+- WSL Ubuntu 24.04: rustup installa la toolchain pinnata dal repo (`rust-toolchain.toml`,
+  1.100.1), `tmux` 3.4 presente.
+- **Node 22 serve ai test** (non alla build): le fixture sandbox creano un finto runtime
+  `docker` con shebang node e usano `Array.prototype.toSorted`. Con Node 18 (quello di apt)
+  11 test falliscono con `CannotFindBinaryPath` o `toSorted is not a function`. Il tarball
+  ufficiale va in `~/.local/node22`.
+- Target dir fuori dal repo consigliata: `CARGO_TARGET_DIR=$HOME/aoe-target` (ext4, non
+  `/mnt/d`).
+
+## Baseline della suite
+
+`cargo test` sul commit upstream `5b75aef`: **8500 passati, 27 ignorati**, con questi
+fallimenti d'ambiente noti:
+
+| Test | Perché fallisce qui |
+|---|---|
+| `server::tunnel::tests::a_backend_is_live_while_it_accepts_connections` | sotto la rete WSL2 connettersi a `127.0.0.1:0` riesce, mentre il test pretende il rifiuto |
+| `tmux::tests::omp_cached_poll_only_fetches_unobserved_titles` | interferenza fra test tmux paralleli; isolato passa |
+| `session::instance::accessors::tests::claude_hook_publisher_proof_respects_hook_disabling_argv` | dipendente dall'ordine, comparso in CI |
+
+Un `ERROR_SHARING_VIOLATION` sul disco `ext4.vhdx` di WSL blocca l'avvio della distro fino
+a un riavvio della macchina: non è un problema del fork.
+
+## herdr
+
+herdr vive solo sulla macchina Linux con socket Unix (`~/.config/herdr/herdr.sock`). Il
+backend herdr si sviluppa qui con test unitari sul protocollo (mock server su Unix socket,
+eseguiti in CI Linux); i viaggi reali si fanno solo dove herdr gira.
