@@ -15,7 +15,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::{
     ensure_owned, AttachTarget, BackendKind, BackendSession, SessionBackend, SessionHandle,
@@ -195,6 +195,8 @@ fn is_read_timeout(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
+
+    use serde_json::Value;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
 
