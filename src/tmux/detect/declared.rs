@@ -94,7 +94,7 @@ mod tests {
         let declared = detector("declared-agent").expect("declared agent has a detector");
         let detect = |screen: &str| {
             declared
-                .detect(screen, &super::super::Observation::new("", None, true))
+                .detect(screen, &super::super::Observation::new("", None))
                 .status
         };
         assert_eq!(detect("Working…\nproceed?"), Some(Status::Waiting));
@@ -144,7 +144,7 @@ mod tests {
     fn replacing_rules_changes_the_observation_key() {
         let key = |agent: &str| {
             detector(agent).map(|detector| {
-                detector.observation_key(&super::super::Observation::new("π", None, true))
+                detector.observation_key(&super::super::Observation::new("π", None))
             })
         };
         install(vec![(
