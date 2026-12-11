@@ -1,20 +1,22 @@
 //! One-shot RPC and event subscription against the herdr socket.
 //!
-//! Every call carries a timeout (connect + write + reply under one deadline),
-//! and only read-only methods are retried with exponential backoff and jitter:
-//! a create/send/close that timed out may still have taken effect on the
-//! server, so retrying it could duplicate a pane or a keystroke.
+//! Synchronous on purpose: the session code that calls it is synchronous
+//! (tmux commands included), and a Unix socket with read/write timeouts
+//! covers the hang cases without dragging an async runtime into the backend.
+//!
+//! Every call carries a timeout, and only read-only methods are retried with
+//! exponential backoff and jitter: a create/send/close that timed out may
+//! still have taken effect on the server, so retrying it could duplicate a
+//! pane or a keystroke.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::net::UnixStream;
-use tokio::time::timeout;
 
 use super::protocol::{
     HerdrEvent, RpcRequest, RpcResponse, SnapshotPane, SnapshotResult, Subscription,
@@ -40,6 +42,26 @@ const IDEMPOTENT_METHODS: &[&str] = &[
 
 fn is_idempotent(method: &str) -> bool {
     IDEMPOTENT_METHODS.contains(&method)
+}
+
+/// A definitive RPC error reply: an answer, never retried.
+#[derive(Debug)]
+struct RpcFailure(anyhow::Error);
+
+impl std::fmt::Display for RpcFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for RpcFailure {}
+
+/// A socket read/write that hit its SO_RCVTIMEO/SO_SNDTIMEO deadline.
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
 }
 
 fn next_request_id() -> String {
@@ -95,16 +117,21 @@ impl HerdrClient {
     }
 
     /// One RPC. Read-only methods retry on failure; mutating ones run once.
-    pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
+    pub fn request(&self, method: &str, params: Value) -> Result<Value> {
         let attempts = if is_idempotent(method) { MAX_ATTEMPTS } else { 1 };
         let mut last_error = None;
         for attempt in 0..attempts {
-            match self.request_once(method, params.clone()).await {
+            match self.request_once(method, params.clone()) {
                 Ok(value) => return Ok(value),
                 Err(error) => {
+                    // An error reply is the server's answer, not a transient
+                    // failure: retrying it would just ask the same question again.
+                    if error.is::<RpcFailure>() {
+                        return Err(error);
+                    }
                     last_error = Some(error);
                     if attempt + 1 < attempts {
-                        tokio::time::sleep(backoff_for(attempt)).await;
+                        std::thread::sleep(backoff_for(attempt));
                     }
                 }
             }
@@ -112,7 +139,7 @@ impl HerdrClient {
         Err(last_error.expect("at least one attempt"))
     }
 
-    async fn request_once(&self, method: &str, params: Value) -> Result<Value> {
+    fn request_once(&self, method: &str, params: Value) -> Result<Value> {
         let id = next_request_id();
         let mut line = serde_json::to_vec(&RpcRequest {
             id: &id,
@@ -121,52 +148,54 @@ impl HerdrClient {
         })
         .context("herdr request is not serializable")?;
         line.push(b'\n');
-        let fut = async {
-            let stream = UnixStream::connect(&self.socket_path)
-                .await
-                .with_context(|| format!("connecting to herdr at {}", self.socket_path.display()))?;
-            let (read_half, mut write_half) = stream.into_split();
-            write_half
-                .write_all(&line)
-                .await
-                .context("writing the herdr request")?;
-            write_half.flush().await.context("flushing the herdr request")?;
-            let mut reader = BufReader::new(read_half);
-            let mut reply = String::new();
-            reader
-                .read_line(&mut reply)
-                .await
-                .context("reading the herdr reply")?;
-            if reply.is_empty() {
-                bail!("herdr closed the connection without a reply to {method}");
+        let stream = UnixStream::connect(&self.socket_path)
+            .with_context(|| format!("connecting to herdr at {}", self.socket_path.display()))?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .context("setting the herdr write timeout")?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .context("setting the herdr read timeout")?;
+        let mut writer = stream
+            .try_clone()
+            .context("cloning the herdr socket for writing")?;
+        if let Err(error) = writer.write_all(&line) {
+            if is_timeout(&error) {
+                bail!("herdr {method} timed out after {:?}", self.timeout);
             }
-            let response: RpcResponse =
-                serde_json::from_str(&reply).context("herdr reply is not valid JSON")?;
-            if response.id != id {
-                bail!(
-                    "herdr reply id {:?} does not match request id {:?}",
-                    response.id,
-                    id
-                );
+            return Err(error).context("writing the herdr request");
+        }
+        let mut reader = BufReader::new(stream);
+        let mut reply = String::new();
+        match reader.read_line(&mut reply) {
+            Ok(_) => {}
+            Err(error) if is_timeout(&error) => {
+                bail!("herdr {method} timed out after {:?}", self.timeout)
             }
-            match (response.result, response.error) {
-                (Some(result), _) => Ok(result),
-                (None, Some(error)) => Err(anyhow!("herdr {method} failed: {error}")),
-                (None, None) => bail!("herdr reply to {method} carries neither result nor error"),
-            }
-        };
-        match timeout(self.timeout, fut).await {
-            Ok(result) => result,
-            Err(_) => Err(anyhow!(
-                "herdr {method} timed out after {:?}",
-                self.timeout
-            )),
+            Err(error) => return Err(error).context("reading the herdr reply"),
+        }
+        if reply.is_empty() {
+            bail!("herdr closed the connection without a reply to {method}");
+        }
+        let response: RpcResponse =
+            serde_json::from_str(&reply).context("herdr reply is not valid JSON")?;
+        if response.id != id {
+            bail!(
+                "herdr reply id {:?} does not match request id {:?}",
+                response.id,
+                id
+            );
+        }
+        match (response.result, response.error) {
+            (Some(result), _) => Ok(result),
+            (None, Some(error)) => Err(RpcFailure(anyhow!("herdr {method} failed: {error}")).into()),
+            (None, None) => bail!("herdr reply to {method} carries neither result nor error"),
         }
     }
 
     /// Agent-bearing panes from `session.snapshot`.
-    pub async fn snapshot_panes(&self) -> Result<Vec<SnapshotPane>> {
-        let result = self.request("session.snapshot", Value::Object(Default::default())).await?;
+    pub fn snapshot_panes(&self) -> Result<Vec<SnapshotPane>> {
+        let result = self.request("session.snapshot", Value::Object(Default::default()))?;
         let parsed: SnapshotResult =
             serde_json::from_value(result).context("herdr snapshot has an unexpected shape")?;
         Ok(parsed.snapshot.panes)
@@ -175,7 +204,7 @@ impl HerdrClient {
     /// Open the event stream and consume its ack. Frames arrive via
     /// [`HerdrEventStream::next_event`]; the stream ends when herdr closes it
     /// and the caller resubscribes.
-    pub async fn subscribe(&self, subscriptions: &[Subscription]) -> Result<HerdrEventStream> {
+    pub fn subscribe(&self, subscriptions: &[Subscription]) -> Result<HerdrEventStream> {
         let id = next_request_id();
         let mut line = serde_json::to_vec(&RpcRequest {
             id: &id,
@@ -184,55 +213,64 @@ impl HerdrClient {
         })
         .context("herdr subscribe request is not serializable")?;
         line.push(b'\n');
-        let fut = async {
-            let stream = UnixStream::connect(&self.socket_path)
-                .await
-                .with_context(|| format!("connecting to herdr at {}", self.socket_path.display()))?;
-            let (read_half, mut write_half) = stream.into_split();
-            write_half.write_all(&line).await?;
-            write_half.flush().await?;
-            let mut reader = BufReader::new(read_half);
-            let mut ack = String::new();
-            reader.read_line(&mut ack).await?;
-            if ack.is_empty() {
-                bail!("herdr closed the connection before acknowledging the subscription");
+        let stream = UnixStream::connect(&self.socket_path)
+            .with_context(|| format!("connecting to herdr at {}", self.socket_path.display()))?;
+        stream
+            .set_write_timeout(Some(self.timeout))
+            .context("setting the herdr write timeout")?;
+        stream
+            .set_read_timeout(Some(self.timeout))
+            .context("setting the herdr read timeout")?;
+        let mut writer = stream
+            .try_clone()
+            .context("cloning the herdr socket for writing")?;
+        writer.write_all(&line).context("writing the herdr subscription")?;
+        let mut reader = BufReader::new(stream);
+        let mut ack = String::new();
+        match reader.read_line(&mut ack) {
+            Ok(_) => {}
+            Err(error) if is_timeout(&error) => {
+                bail!("herdr events.subscribe timed out after {:?}", self.timeout)
             }
-            let response: RpcResponse =
-                serde_json::from_str(&ack).context("herdr subscribe ack is not valid JSON")?;
-            if let Some(error) = response.error {
-                bail!("herdr events.subscribe failed: {error}");
-            }
-            Ok(HerdrEventStream {
-                reader: tokio::io::AsyncBufReadExt::lines(reader),
-                _writer: write_half,
-            })
-        };
-        match timeout(self.timeout, fut).await {
-            Ok(result) => result,
-            Err(_) => Err(anyhow!(
-                "herdr events.subscribe timed out after {:?}",
-                self.timeout
-            )),
+            Err(error) => return Err(error).context("reading the herdr subscribe ack"),
         }
+        if ack.is_empty() {
+            bail!("herdr closed the connection before acknowledging the subscription");
+        }
+        let response: RpcResponse =
+            serde_json::from_str(&ack).context("herdr subscribe ack is not valid JSON")?;
+        if let Some(error) = response.error {
+            bail!("herdr events.subscribe failed: {error}");
+        }
+        Ok(HerdrEventStream { reader })
     }
 }
 
 /// A live `events.subscribe` connection.
 ///
-/// `next_event` has no deadline on purpose: an idle stream is healthy, and a
-/// timeout would kill it between two events. A dead server ends the stream via
-/// `Ok(None)` or an error, and the caller resubscribes.
+/// `next_event` waits with no deadline on purpose: an idle stream is healthy,
+/// and a timeout would kill it between two events. A dead server ends the
+/// stream via `Ok(None)` or an error, and the caller resubscribes.
 pub struct HerdrEventStream {
-    reader: Lines<BufReader<OwnedReadHalf>>,
-    _writer: OwnedWriteHalf,
+    reader: BufReader<UnixStream>,
 }
 
 impl HerdrEventStream {
-    pub async fn next_event(&mut self) -> Result<Option<HerdrEvent>> {
+    /// Bound the blocking read of `next_event` (`None` restores the default).
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+        self.reader
+            .get_ref()
+            .set_read_timeout(timeout)
+            .context("setting the herdr event read timeout")
+    }
+
+    pub fn next_event(&mut self) -> Result<Option<HerdrEvent>> {
         loop {
-            let Some(line) = self.reader.next_line().await? else {
+            let mut line = String::new();
+            let read = self.reader.read_line(&mut line).context("reading a herdr event")?;
+            if read == 0 {
                 return Ok(None);
-            };
+            }
             if line.trim().is_empty() {
                 continue;
             }
@@ -243,7 +281,8 @@ impl HerdrEventStream {
             }
             if value.get("event").is_some() {
                 return Ok(Some(
-                    serde_json::from_value(value).context("herdr event frame has an unexpected shape")?,
+                    serde_json::from_value(value)
+                        .context("herdr event frame has an unexpected shape")?,
                 ));
             }
             // Anything else (a late ack, a protocol notice) is not an event.
@@ -253,10 +292,10 @@ impl HerdrEventStream {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+
     use super::*;
-    use tokio::io::AsyncReadExt;
-    use tokio::net::UnixListener;
-    use tokio::task::JoinHandle;
 
     fn temp_socket() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
@@ -277,15 +316,15 @@ mod tests {
     /// Accept `replies.len()` connections in order; read one request line from
     /// each and answer it. The id is echoed from the request: ids come from a
     /// process-wide counter shared by concurrently running tests.
-    fn serve(listener: UnixListener, replies: Vec<Reply>) -> JoinHandle<Vec<String>> {
-        tokio::spawn(async move {
+    fn serve(listener: UnixListener, replies: Vec<Reply>) -> std::thread::JoinHandle<Vec<String>> {
+        std::thread::spawn(move || {
             let mut requests = Vec::new();
             for reply in replies {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 {
-                    let mut reader = BufReader::new(&mut socket);
-                    reader.read_line(&mut line).await.unwrap();
+                    let mut reader = BufReader::new(&socket);
+                    reader.read_line(&mut line).unwrap();
                 }
                 let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
                 requests.push(line);
@@ -300,26 +339,25 @@ mod tests {
                     ),
                 };
                 if let Some(body) = body {
-                    socket.write_all(body.as_bytes()).await.unwrap();
-                    socket.write_all(b"\n").await.unwrap();
+                    socket.write_all(body.as_bytes()).unwrap();
+                    socket.write_all(b"\n").unwrap();
                 }
             }
             requests
         })
     }
 
-    #[tokio::test]
-    async fn a_request_is_one_json_line_and_its_result_is_returned() {
+    #[test]
+    fn a_request_is_one_json_line_and_its_result_is_returned() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
         let server = serve(listener, vec![Reply::Result(serde_json::json!({"type": "ok"}))]);
         let client = HerdrClient::new(path);
         let result = client
             .request("pane.send_keys", serde_json::json!({"pane_id": "w0:p1", "keys": ["Enter"]}))
-            .await
             .unwrap();
         assert_eq!(result["type"], "ok");
-        let requests = server.await.unwrap();
+        let requests = server.join().unwrap();
         assert_eq!(requests.len(), 1);
         assert!(requests[0].ends_with('\n'));
         assert_eq!(requests[0].matches('\n').count(), 1);
@@ -329,22 +367,21 @@ mod tests {
         assert_eq!(sent["params"]["pane_id"], "w0:p1");
     }
 
-    #[tokio::test]
-    async fn an_rpc_error_is_returned_as_an_error() {
+    #[test]
+    fn an_rpc_error_is_returned_as_an_error() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let server = serve(
-            listener,
-            vec![Reply::Error("pane_not_found", "pane x not found")],
-        );
+        let server = serve(listener, vec![Reply::Error("pane_not_found", "pane x not found")]);
         let client = HerdrClient::new(path);
-        let error = client.request("pane.get", serde_json::json!({"pane_id": "x"})).await.unwrap_err();
+        let error = client
+            .request("pane.get", serde_json::json!({"pane_id": "x"}))
+            .unwrap_err();
         assert!(error.to_string().contains("pane_not_found"), "{error}");
-        server.await.unwrap();
+        server.join().unwrap();
     }
 
-    #[tokio::test]
-    async fn a_read_method_retries_after_a_dropped_connection() {
+    #[test]
+    fn a_read_method_retries_after_a_dropped_connection() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
         let server = serve(
@@ -355,71 +392,66 @@ mod tests {
             ],
         );
         let client = HerdrClient::new(path);
-        let result = client.request("session.snapshot", serde_json::json!({})).await.unwrap();
+        let result = client.request("session.snapshot", serde_json::json!({})).unwrap();
         assert_eq!(result["type"], "session_snapshot");
-        let requests = server.await.unwrap();
+        let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
     }
 
-    #[tokio::test]
-    async fn a_mutating_method_is_attempted_once() {
+    #[test]
+    fn a_mutating_method_is_attempted_once() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
         let server = serve(listener, vec![Reply::Close]);
         let client = HerdrClient::new(path);
         let error = client
             .request("pane.send_text", serde_json::json!({"pane_id": "x", "text": "hi"}))
-            .await
             .unwrap_err();
         assert!(error.to_string().contains("without a reply"), "{error}");
-        assert_eq!(server.await.unwrap().len(), 1);
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
-    #[tokio::test]
-    async fn a_silent_server_times_out() {
+    #[test]
+    fn a_silent_server_times_out() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&socket);
             let mut line = String::new();
-            {
-                let mut reader = BufReader::new(&mut socket);
-                reader.read_line(&mut line).await.unwrap();
-            }
+            reader.read_line(&mut line).unwrap();
             // Hold the connection open past the client's deadline: no reply ever comes.
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            std::thread::sleep(Duration::from_secs(2));
             line
         });
         let client = HerdrClient::new(path).with_timeout(Duration::from_millis(50));
         let started = std::time::Instant::now();
-        let error = client.request("pane.list", serde_json::json!({})).await.unwrap_err();
+        let error = client.request("pane.list", serde_json::json!({})).unwrap_err();
         assert!(error.to_string().contains("timed out"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
-        let _ = server.await;
+        let _ = server.join();
     }
 
-    #[tokio::test]
-    async fn a_subscription_acks_then_yields_event_frames() {
+    #[test]
+    fn a_subscription_acks_then_yields_event_frames() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
             let mut request = String::new();
             {
-                let mut reader = BufReader::new(&mut socket);
-                reader.read_line(&mut request).await.unwrap();
+                let mut reader = BufReader::new(&socket);
+                reader.read_line(&mut request).unwrap();
             }
             socket
                 .write_all(b"{\"id\":\"1\",\"result\":{\"type\":\"subscription_started\"}}\n")
-                .await
                 .unwrap();
             socket
                 .write_all(b"{\"event\":\"pane_agent_status_changed\",\"data\":{\"pane_id\":\"w0:p1\",\"workspace_id\":\"w0\"}}\n")
-                .await
                 .unwrap();
-            // Hold the connection open while the client reads.
+            // Wait for the client to close its end.
             let mut sink = Vec::new();
-            let _ = socket.read_to_end(&mut sink).await;
+            let _ = std::io::Read::read_to_end(&mut socket, &mut sink);
             request
         });
         let client = HerdrClient::new(path);
@@ -428,16 +460,71 @@ mod tests {
                 super::super::protocol::SubscriptionKind::PaneAgentStatusChanged,
                 "w0:p1",
             )])
-            .await
             .unwrap();
-        let event = stream.next_event().await.unwrap().unwrap();
+        let event = stream.next_event().unwrap().unwrap();
         assert_eq!(event.event, "pane_agent_status_changed");
         assert_eq!(event.data["pane_id"], "w0:p1");
         drop(stream);
-        let request = server.await.unwrap();
+        let request = server.join().unwrap();
         let sent: Value = serde_json::from_str(&request).unwrap();
         assert_eq!(sent["method"], "events.subscribe");
         assert_eq!(sent["params"]["subscriptions"][0]["type"], "pane.agent_status_changed");
         assert_eq!(sent["params"]["subscriptions"][0]["pane_id"], "w0:p1");
+    }
+
+    #[test]
+    fn a_subscription_that_the_server_rejects_is_an_error() {
+        let (_dir, path) = temp_socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = serve(listener, vec![Reply::Error("invalid_request", "missing field `pane_id`")]);
+        let client = HerdrClient::new(path);
+        let error = client
+            .subscribe(&[Subscription::global(
+                super::super::protocol::SubscriptionKind::WorkspaceCreated,
+            )])
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid_request"), "{error}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_snapshot_is_parsed_into_agent_panes() {
+        let (_dir, path) = temp_socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = serve(
+            listener,
+            vec![Reply::Result(serde_json::json!({
+                "type": "session_snapshot",
+                "snapshot": {
+                    "version": "0.8.2",
+                    "protocol": 20,
+                    "panes": [
+                        {"pane_id": "w0:p1", "workspace_id": "w0", "agent": "docker-code+omp", "agent_status": "working"},
+                        {"pane_id": "w0:p2", "workspace_id": "w0"}
+                    ],
+                    "agents": [],
+                    "focused_pane_id": "w0:p1"
+                }
+            }))],
+        );
+        let client = HerdrClient::new(path);
+        let panes = client.snapshot_panes().unwrap();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].agent.as_deref(), Some("docker-code+omp"));
+        assert_eq!(
+            panes[0].agent_status,
+            Some(super::super::protocol::AgentStatus::Working)
+        );
+        assert_eq!(panes[1].agent_status, None);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn connecting_to_a_missing_socket_is_an_error() {
+        let (_dir, path) = temp_socket();
+        let error = HerdrClient::new(path)
+            .request("session.snapshot", serde_json::json!({}))
+            .unwrap_err();
+        assert!(error.to_string().contains("connecting to herdr"), "{error}");
     }
 }
