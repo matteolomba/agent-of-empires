@@ -251,6 +251,7 @@ impl HerdrClient {
 /// `next_event` waits with no deadline on purpose: an idle stream is healthy,
 /// and a timeout would kill it between two events. A dead server ends the
 /// stream via `Ok(None)` or an error, and the caller resubscribes.
+#[derive(Debug)]
 pub struct HerdrEventStream {
     reader: BufReader<UnixStream>,
 }
