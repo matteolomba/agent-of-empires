@@ -183,6 +183,11 @@ impl HerdrClient {
         }
         let response: RpcResponse =
             serde_json::from_str(&reply).context("herdr reply is not valid JSON")?;
+        // Error replies carry an empty id on this protocol; they are the
+        // server's answer, so they win over the id check.
+        if let Some(error) = &response.error {
+            return Err(RpcFailure(anyhow!("herdr {method} failed: {error}")).into());
+        }
         if response.id != id {
             bail!(
                 "herdr reply id {:?} does not match request id {:?}",

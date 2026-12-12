@@ -86,7 +86,7 @@ impl Instance {
     /// backend. A row with no recorded pane answers `false` without touching
     /// the socket; a backend error propagates so a launch fails loudly instead
     /// of creating a second pane beside an unreadable one.
-    pub(super) fn herdr_pane_is_live(&self) -> Result<bool> {
+    pub(crate) fn herdr_pane_is_live(&self) -> Result<bool> {
         let Some(handle) = self.herdr_handle() else {
             return Ok(false);
         };
