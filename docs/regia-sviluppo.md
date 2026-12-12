@@ -26,6 +26,9 @@ fallimenti d'ambiente noti:
 | `server::tunnel::tests::a_backend_is_live_while_it_accepts_connections` | sotto la rete WSL2 connettersi a `127.0.0.1:0` riesce, mentre il test pretende il rifiuto |
 | `tmux::tests::omp_cached_poll_only_fetches_unobserved_titles` | interferenza fra test tmux paralleli; isolato passa |
 | `session::instance::accessors::tests::claude_hook_publisher_proof_respects_hook_disabling_argv` | dipendente dall'ordine, comparso in CI |
+| `acp::acp_client::runner::tests::prime_frontend_rereads_the_env_file_after_the_daemon` | richiede un daemon `prime-agent` non installato |
+| `session::sandbox_login::helper::tests::sandbox_login_helper_url_timeout` | sensibile ai tempi sotto carico |
+| suite `integration` (`hidden_env_batch`, `session_id_acquisition`, `terminal_smart_rename`, `tmux_reachability`, `tmux_send_keys`) | server tmux condiviso fra test dello stesso binario: un server morto fa fallire insieme test non collegati |
 
 Un `ERROR_SHARING_VIOLATION` sul disco `ext4.vhdx` di WSL blocca l'avvio della distro fino
 a un riavvio della macchina: non è un problema del fork.
