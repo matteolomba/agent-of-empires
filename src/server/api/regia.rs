@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
-    extract::{Query, State},
+    extract::{RawQuery, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -436,12 +436,55 @@ pub async fn azioni(
     }
 }
 
-/// Query of `GET /api/regia/scan`: the `root` parameter may be repeated.
-#[derive(Debug, Default, Deserialize)]
-pub struct ScanQuery {
-    /// Roots to scan; when empty the regia configuration's roots are used.
-    #[serde(default)]
-    pub root: Vec<PathBuf>,
+/// Roots of `GET /api/regia/scan` from its raw query string.
+///
+/// `serde_urlencoded` refuses a single `root=...` for a `Vec` field, so the
+/// repeated parameter is read by hand: one `root=` also works.
+fn radici_dalla_query(raw: &str) -> Vec<PathBuf> {
+    raw.split('&')
+        .filter_map(|coppia| {
+            let (chiave, valore) = coppia.split_once('=')?;
+            if decodifica_percentuale(chiave) == "root" {
+                Some(PathBuf::from(decodifica_percentuale(valore)))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Percent-decode one query component (`+` is a space); an invalid escape is
+/// kept literal.
+fn decodifica_percentuale(testo: &str) -> String {
+    let bytes = testo.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let esadecimale = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(esadecimale, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// One finding of the scan: path, key name and problem type.
@@ -540,11 +583,9 @@ async fn scan_regia(state: &AppState, radici: Vec<PathBuf>) -> anyhow::Result<Sc
 
 /// `GET /api/regia/scan`: configuration findings of the served profile.
 #[tracing::instrument(target = "http.api.regia", skip_all)]
-pub async fn regia_scan(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<ScanQuery>,
-) -> Response {
-    match scan_regia(&state, query.root).await {
+pub async fn regia_scan(State(state): State<Arc<AppState>>, RawQuery(raw): RawQuery) -> Response {
+    let radici = radici_dalla_query(raw.as_deref().unwrap_or(""));
+    match scan_regia(&state, radici).await {
         Ok(body) => Json(body).into_response(),
         Err(error) => {
             tracing::debug!(target: "server.runtime", %error, "regia configuration scan failed");
@@ -784,5 +825,22 @@ mod tests {
         .unwrap();
         assert!(json.contains("api_key"));
         assert!(!json.contains("VALORE-FINTO-MAI-ESPORRE"));
+    }
+
+    #[test]
+    fn query_roots_accept_one_repeated_and_encoded_values() {
+        assert_eq!(
+            radici_dalla_query("root=/tmp/a"),
+            vec![PathBuf::from("/tmp/a")]
+        );
+        assert_eq!(
+            radici_dalla_query("root=/tmp/a&root=/tmp/b"),
+            vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")]
+        );
+        assert_eq!(
+            radici_dalla_query("altro=x&root=/tmp/con%20spazio"),
+            vec![PathBuf::from("/tmp/con spazio")]
+        );
+        assert!(radici_dalla_query("").is_empty());
     }
 }
