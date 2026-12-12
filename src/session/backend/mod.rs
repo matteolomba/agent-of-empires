@@ -134,3 +134,16 @@ fn ensure_owned(backend: BackendKind, handle: &SessionHandle) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omp_runs_on_herdr_and_every_other_tool_on_tmux() {
+        assert_eq!(backend_for_tool("omp"), BackendKind::Herdr);
+        for tool in ["claude", "pi", "codex", "gemini", ""] {
+            assert_eq!(backend_for_tool(tool), BackendKind::Tmux, "{tool}");
+        }
+    }
+}

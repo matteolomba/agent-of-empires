@@ -4,7 +4,7 @@
 //!
 //! | Operation | herdr |
 //! |---|---|
-//! | create | `pane.split {direction, argv}` + the `pane.created` event for its id |
+//! | create | `terminal.open {place, folder, argv}` + the `pane.created` event for its id |
 //! | list | `session.snapshot` panes, `agent_status` normalized |
 //! | send keys | `pane.send_text` then `pane.send_keys {keys: ["Enter"]}` |
 //! | kill | `pane.close` |
@@ -41,6 +41,15 @@ fn status_from_agent(agent_status: Option<AgentStatus>) -> Status {
 }
 
 impl HerdrBackend {
+    /// Focus a pane in the operator's herdr screen (`pane.focus`), the action
+    /// [`AttachTarget::HerdrPane`] names. One call moves pane, tab and
+    /// workspace, so no separate focus request is needed.
+    pub fn focus(&self, handle: &SessionHandle) -> Result<()> {
+        ensure_owned(BackendKind::Herdr, handle)?;
+        Self::client()?.request("pane.focus", json!({ "pane_id": handle.name }))?;
+        Ok(())
+    }
+
     fn client() -> Result<HerdrClient> {
         #[cfg(test)]
         if let Some(path) = TEST_SOCKET.with(|socket| socket.borrow().clone()) {
@@ -61,7 +70,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn with_test_socket<T>(path: &std::path::Path, f: impl FnOnce() -> T) -> T {
+pub(crate) fn with_test_socket<T>(path: &std::path::Path, f: impl FnOnce() -> T) -> T {
     TEST_SOCKET.with(|socket| *socket.borrow_mut() = Some(path.to_path_buf()));
     let result = f();
     TEST_SOCKET.with(|socket| *socket.borrow_mut() = None);
@@ -88,13 +97,15 @@ impl SessionBackend for HerdrBackend {
         let argv: Option<Vec<String>> = spec
             .command
             .map(|command| vec!["sh".into(), "-lc".into(), command.into()]);
-        let mut params = json!({ "direction": "down" });
+        // `terminal.open` is the split form that takes a working directory:
+        // `pane.split` has no cwd parameter and inherits the focused pane's.
+        let mut params = json!({ "place": "down", "folder": spec.cwd });
         if let Some(argv) = argv {
             params["argv"] = json!(argv);
         }
         client
-            .request("pane.split", params)
-            .context("splitting a herdr pane for the new session")?;
+            .request("terminal.open", params)
+            .context("opening a herdr pane for the new session")?;
         let deadline = Instant::now() + CREATE_DEADLINE;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -295,8 +306,9 @@ mod tests {
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["method"], "session.snapshot");
         assert_eq!(requests[1]["method"], "events.subscribe");
-        assert_eq!(requests[2]["method"], "pane.split");
-        assert_eq!(requests[2]["params"]["direction"], "down");
+        assert_eq!(requests[2]["method"], "terminal.open");
+        assert_eq!(requests[2]["params"]["place"], "down");
+        assert_eq!(requests[2]["params"]["folder"], "/work");
         assert_eq!(requests[2]["params"]["argv"], json!(["sh", "-lc", "omp"]));
     }
 
@@ -447,6 +459,52 @@ mod tests {
             })
             .unwrap();
         assert_eq!(target, AttachTarget::HerdrPane("w0:p1".into()));
+    }
+
+    #[test]
+    fn focus_moves_the_operator_screen_to_the_pane() {
+        let (_dir, path) = temp_socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            reply(
+                &mut socket,
+                &request,
+                json!({"type": "pane_info", "pane": {"pane_id": "w0:p1"}}),
+            );
+            request
+        });
+        with_test_socket(&path, || {
+            HerdrBackend
+                .focus(&SessionHandle {
+                    backend: BackendKind::Herdr,
+                    name: "w0:p1".into(),
+                })
+                .unwrap()
+        });
+        let request = server.join().unwrap();
+        assert_eq!(request["method"], "pane.focus");
+        assert_eq!(request["params"], json!({"pane_id": "w0:p1"}));
+    }
+
+    #[test]
+    fn agent_statuses_map_onto_the_shared_status() {
+        assert_eq!(
+            status_from_agent(Some(AgentStatus::Working)),
+            Status::Running
+        );
+        assert_eq!(
+            status_from_agent(Some(AgentStatus::Blocked)),
+            Status::Waiting
+        );
+        assert_eq!(status_from_agent(Some(AgentStatus::Idle)), Status::Idle);
+        assert_eq!(status_from_agent(Some(AgentStatus::Done)), Status::Idle);
+        assert_eq!(
+            status_from_agent(Some(AgentStatus::Unknown)),
+            Status::Unknown
+        );
+        assert_eq!(status_from_agent(None), Status::Unknown);
     }
 
     #[test]

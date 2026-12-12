@@ -1484,17 +1484,47 @@ async fn attach_session(profile: &str, args: SessionIdArgs) -> Result<()> {
 
     let inst = super::resolve_session(&args.identifier, &instances)?;
     bail_if_acp(inst, "attach")?;
-    let tmux_session = crate::tmux::Session::new(&inst.id, &inst.title)?;
+    let mut working = inst.clone();
+    working.source_profile = profile.to_string();
 
+    if let Some(handle) = working.herdr_handle() {
+        let backend =
+            crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)?;
+        match backend.attach_target(&handle)? {
+            crate::session::backend::AttachTarget::HerdrPane(pane) => {
+                anyhow::ensure!(
+                    backend
+                        .list()?
+                        .iter()
+                        .any(|session| session.handle.name == pane),
+                    "Session is not running. Start it first with: aoe session start {}",
+                    args.identifier
+                );
+                #[cfg(unix)]
+                {
+                    crate::session::backend::herdr_backend::HERDR_BACKEND.focus(&handle)?;
+                    println!("Focused herdr pane {pane}");
+                    return Ok(());
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = pane;
+                    bail!("The herdr backend needs a Unix socket and is not available on this platform");
+                }
+            }
+            crate::session::backend::AttachTarget::TmuxSession(_) => {
+                bail!("the herdr backend returned a tmux attach target")
+            }
+        }
+    }
+
+    let tmux_session = crate::tmux::Session::new(&working.id, &working.title)?;
     if !tmux_session.exists() {
         bail!(
             "Session is not running. Start it first with: aoe session start {}",
             args.identifier
         );
     }
-
-    let mut working = inst.clone();
-    working.source_profile = profile.to_string();
     supervise_attach_capture(&mut working, |_| tmux_session.attach())
 }
 
