@@ -1389,9 +1389,13 @@ mod tests {
         registro: Registry,
         sessioni: Vec<Sessione>,
         stato: StatoTick,
+        /// Optional fixture flag (mirror of the Python harness fake
+        /// runner): `true` makes the fake sender fail every send.
+        #[serde(default)]
+        invio_fallisce: bool,
     }
 
-    /// Runs the Rust tick on a parity fixture with a succeeding fake sender
+    /// Runs the Rust tick on a parity fixture with a fake sender
     /// (the mirror of the Python harness fake runner) and compares every
     /// normalized field of `expected-*.json` against the v1 output. The fake
     /// sender records every attempted send (`StubInvio.voci`, cross-checked
@@ -1419,7 +1423,12 @@ mod tests {
             ora: input.ora,
             completo: input.completo,
         };
-        let mut stub = StubInvio::new(EsitoInvio::Inviato);
+        let esito_invio = if input.invio_fallisce {
+            EsitoInvio::Errore
+        } else {
+            EsitoInvio::Inviato
+        };
+        let mut stub = StubInvio::new(esito_invio);
         let esito = tick(&tick_input, Some(&mut stub as &mut dyn Invio));
 
         assert_eq!(esito.proposte, expected.proposte, "proposte");
@@ -1545,6 +1554,47 @@ mod tests {
         assert_eq!(esito.coda[0].stato, StatoVoceCoda::Approvata);
         assert_eq!(esito.coda[0].tentativi, 1);
         assert_eq!(esito.coda[0].ultimo_esito, "");
+    }
+
+    /// Live-dispatch parity (task 7.1), error branch: the same approved
+    /// entry on a free idle session, but the send itself fails (fixture
+    /// `invio_fallisce: true` -> fake `hc send` rc 1 on the v1 side,
+    /// `EsitoInvio::Errore` stub here). Both sides record the attempt in
+    /// `azioni` with esito `errore`, move the entry to `errore` with
+    /// `tentativi` 1 and `ultimo_esito` `errore`, and report no `inviate`.
+    #[test]
+    fn parity_dispatch_errore_matches_v1_python_fixture() {
+        let (esito, _input) = run_parity_fixture("dispatch-errore");
+        assert_eq!(esito.azioni.len(), 1);
+        assert_eq!(esito.azioni[0].voce, "s-idle|change-uno|1.2");
+        assert_eq!(esito.azioni[0].esito, EsitoInvio::Errore);
+        assert_eq!(esito.fallite, vec!["s-idle|change-uno|1.2".to_string()]);
+        assert!(esito.inviate.is_empty());
+        assert_eq!(esito.coda[0].stato, StatoVoceCoda::Errore);
+        assert_eq!(esito.coda[0].tentativi, 1);
+        assert_eq!(esito.coda[0].ultimo_esito, "errore");
+    }
+
+    /// Second-round parity (task 7.1): the fixture is the state left by a
+    /// successful dispatch round (entry `inviata`, `tentativi` 1,
+    /// `ultimo_esito` `inviato`) with the session now `working` (live and
+    /// remembered coherently). Neither side re-sends or re-proposes the
+    /// same slice, and the entry is kept untouched. `in_flight` modelling:
+    /// v1 seeds one prior record in `dispatch_log` for this
+    /// (change, fetta) on the working session; Rust derives `in_flight`
+    /// from the queue's `Inviata` entries on still-working sessions —
+    /// same normalized outcome, no field divergence.
+    #[test]
+    fn parity_secondo_giro_matches_v1_python_fixture() {
+        let (esito, _input) = run_parity_fixture("secondo-giro");
+        assert!(esito.azioni.is_empty());
+        assert!(esito.inviate.is_empty());
+        assert!(esito.fallite.is_empty());
+        assert!(esito.proposte.is_empty());
+        assert_eq!(esito.sessioni["s-idle"].stato, StatoSessione::Working);
+        assert_eq!(esito.coda[0].stato, StatoVoceCoda::Inviata);
+        assert_eq!(esito.coda[0].tentativi, 1);
+        assert_eq!(esito.coda[0].ultimo_esito, "inviato");
     }
 
     /// Multi-state parity (task 7.1): an idle session on an open change for
