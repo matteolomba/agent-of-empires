@@ -6,3 +6,9 @@ jobs = 4
 
 [alias]
 xtask = "run -p xtask --"
+
+[env]
+# The ACP view tests in this fork need more than the 2 MiB default test-thread
+# stack; one upstream test overflows at 2 MiB and passes at 2.5 MiB, so 4 MiB
+# keeps a margin. Test threads only: the shipped binary is unaffected.
+RUST_MIN_STACK = "4194304"
