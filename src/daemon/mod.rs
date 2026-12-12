@@ -5,6 +5,7 @@ pub use aoe_daemon_client::*;
 pub(crate) mod host_transport;
 pub(crate) mod lifecycle;
 pub mod live;
+pub mod regia_tick;
 mod runtime;
 mod runtime_connection;
 pub(crate) mod websocket;
