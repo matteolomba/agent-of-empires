@@ -242,7 +242,7 @@ fn stato_key(stato: Stato) -> &'static str {
 }
 
 /// Project roots of `profile`: the paths in its merged project registry.
-fn project_roots(profile: &str) -> anyhow::Result<Vec<PathBuf>> {
+pub(super) fn project_roots(profile: &str) -> anyhow::Result<Vec<PathBuf>> {
     Ok(crate::session::projects::load_merged(profile)?
         .into_iter()
         .filter(|project| !project.path.is_empty())
