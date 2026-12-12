@@ -1,0 +1,29 @@
+{
+ "azioni": [
+  {
+   "change": "change-uno",
+   "esito": "errore",
+   "fetta": "1.2",
+   "progetto": "alfa",
+   "sessione": "s-idle",
+   "voce": "s-idle|change-uno|1.2"
+  }
+ ],
+ "coda": [
+  {
+   "id": "s-idle|change-uno|1.2",
+   "stato": "errore",
+   "tentativi": 1,
+   "ultimo_esito": "errore"
+  }
+ ],
+ "ferma_segnalata": {
+  "s-idle": false
+ },
+ "ferme": [],
+ "inviate": [],
+ "proposte": [],
+ "scadute": [],
+ "segnalazioni": [],
+ "transizioni": []
+}

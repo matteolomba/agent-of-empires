@@ -78,9 +78,21 @@ def main() -> int:
     dispatches: list[dict] = []
     notifiche: list[dict] = []
 
+    # Optional fixture field `invio_fallisce: true`: the fake `hc send`
+    # fails (rc 1) instead of succeeding, exercising the v1 dispatch
+    # `errore` branch. Absent/false = the send succeeds.
+    invio_fallisce = bool(inp.get("invio_fallisce"))
+
     def runner(cmd, timeout=10.0):
         if cmd[:2] == ["hc", "send"] and len(cmd) >= 4:
-            dispatches.append({"sessione": cmd[2], "prompt": cmd[3]})
+            if invio_fallisce:
+                dispatches.append(
+                    {"sessione": cmd[2], "prompt": cmd[3], "esito": "errore"}
+                )
+                return 1, "", "hc send fallito (parity fake)"
+            dispatches.append(
+                {"sessione": cmd[2], "prompt": cmd[3], "esito": "inviato"}
+            )
             return 0, "", ""
         if cmd[:4] == ["collie", "hill", "post", "sessione ferma"] and len(cmd) >= 6:
             notifiche.append({"oggetto": cmd[3], "messaggio": cmd[5]})
@@ -177,7 +189,7 @@ def main() -> int:
                 "progetto": voce.get("progetto", ""),
                 "change": voce.get("change", ""),
                 "fetta": fetta,
-                "esito": "inviato",
+                "esito": d.get("esito", "inviato"),
             }
         )
     azioni.sort(key=lambda a: a["voce"])
