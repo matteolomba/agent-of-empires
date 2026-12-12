@@ -44,6 +44,14 @@ che cambia con la versione di tmux, stato globale dipendente dall'ordine, daemon
 test dello stesso binario e viene riportata senza bloccare (un server morto fa fallire
 insieme test non collegati).
 
+## Metriche omp: confronto Rust/Python su file reale (2026-12-12)
+
+Stesso file di sessione omp (`--D--Cartelle-Sviluppo--`, 2026-12-11): la logica v1 di
+`regia_web._metriche_sessione` e `regia::omp_metrics::read_session_metrics` danno gli stessi
+valori: durata 1083 minuti, 351403814 tokeni (`totalTokens` sommati, semantica v1), costo 0.0.
+Il confronto è stato eseguito in locale (Python su Windows, binario Rust di scratch su Windows);
+il file non è stato copiato né versionato.
+
 ## herdr
 
 herdr vive solo sulla macchina Linux con socket Unix (`~/.config/herdr/herdr.sock`). Il
