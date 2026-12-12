@@ -6,8 +6,8 @@
 //! proposals, map snapshot, queue transitions and history are merged back into
 //! the queue and written only when something actually changed.
 //!
-//! Dispatch is not wired yet: the tick runs with `invio: None`, so it proposes,
-//! expires and reports but never sends a prompt. Remembered session state
+//! Approved entries are dispatched through the herdr launcher after the tick;
+//! the tick itself proposes, expires and reports. Remembered session state
 //! (idle since, already reported) lives in memory for the daemon's lifetime;
 //! the durable document stays the approval queue.
 //!
@@ -480,14 +480,22 @@ fn applica_esito(coda: &ApprovalQueue, esito: &EsitoTick) -> anyhow::Result<Appr
         return Ok(coda.clone());
     }
     let mut documento = serde_json::to_value(coda).context("serializzazione coda approvazioni")?;
-    documento["proposte"] = serde_json::to_value(
-        esito
-            .proposte
-            .iter()
-            .map(proposta_da_supervisor)
-            .collect::<Vec<_>>(),
-    )
-    .context("serializzazione proposte")?;
+    // The tick owns the supervisor proposals and replaces them every round. A
+    // nightly review queued by the timers is a different producer: it keeps its
+    // place until it is approved or rejected.
+    let prefisso_revisione = format!("{}|", crate::daemon::regia_timers::ID_PREFIX_REVISIONE);
+    let mut proposte: Vec<approvals::Proposta> = coda
+        .proposte()
+        .iter()
+        .filter(|proposta| proposta.id.starts_with(&prefisso_revisione))
+        .cloned()
+        .collect();
+    for proposta in esito.proposte.iter().map(proposta_da_supervisor) {
+        if !proposte.iter().any(|esistente| esistente.id == proposta.id) {
+            proposte.push(proposta);
+        }
+    }
+    documento["proposte"] = serde_json::to_value(&proposte).context("serializzazione proposte")?;
     documento["snapshot"] =
         serde_json::to_value(snapshot_applicato(coda.snapshot(), &esito.snapshot))
             .context("serializzazione snapshot")?;
@@ -629,6 +637,47 @@ mod tests {
         assert_eq!(aggiornata.proposte().len(), 1);
         assert_eq!(aggiornata.proposte()[0].id, "s2|altro|2.1");
         assert_eq!(aggiornata.proposte()[0].collisioni_alte, 2);
+    }
+
+    #[test]
+    fn a_nightly_review_survives_the_tick_round() {
+        let mut documento = serde_json::to_value(coda_di_prova()).expect("fixture");
+        documento["proposte"]
+            .as_array_mut()
+            .expect("proposals")
+            .push(serde_json::json!({
+                "id": "revisione|2026-12-12|proj|change",
+                "sessione": "",
+                "progetto": "proj",
+                "change": "change",
+                "fetta": "",
+                "titolo": "Revisione notturna",
+                "collisioni_basse": 0,
+                "collisioni_alte": 0
+            }));
+        let coda: ApprovalQueue = serde_json::from_value(documento).expect("queue");
+
+        let mut esito = esito_vuoto();
+        esito.proposte = vec![supervisor::Proposta {
+            id: "s2|altro|2.1".to_string(),
+            sessione: "s2".to_string(),
+            progetto: "altro".to_string(),
+            change: "altro".to_string(),
+            fetta: "2.1".to_string(),
+            titolo: "Nuova".to_string(),
+            collisioni_basse: 1,
+            collisioni_alte: 2,
+        }];
+
+        let aggiornata = applica_esito(&coda, &esito).expect("apply");
+        let ids: Vec<&str> = aggiornata
+            .proposte()
+            .iter()
+            .map(|proposta| proposta.id.as_str())
+            .collect();
+        assert!(ids.contains(&"revisione|2026-12-12|proj|change"), "{ids:?}");
+        assert!(ids.contains(&"s2|altro|2.1"), "{ids:?}");
+        assert!(!ids.contains(&"s1|change|1.1"), "{ids:?}");
     }
 
     #[test]
