@@ -231,6 +231,11 @@ impl Instance {
     /// a successful teardown, like the tmux probe treats `Missing`. `None` when
     /// the row records no herdr pane, so the tmux path stays in charge.
     fn kill_herdr_pane(&self) -> Option<Result<()>> {
+        // An external row mirrors a pane it did not start: removing the row
+        // must never close the agent's pane. Adoption clears `esterna` first.
+        if self.esterna {
+            return Some(Ok(()));
+        }
         let handle = self.herdr_handle()?;
         Some(
             crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)

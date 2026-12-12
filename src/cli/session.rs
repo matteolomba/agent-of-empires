@@ -93,6 +93,11 @@ pub enum SessionCommands {
     /// Unpin a session
     Unpin(SessionIdArgs),
 
+    /// Adopt an external herdr session: hand its pane to AoE so it can be
+    /// started, stopped and closed like any other session. Refused when the
+    /// pane no longer exists in herdr.
+    Adopt(SessionIdArgs),
+
     /// Archive a session: move it to the Archived section and tear down its
     /// tmux sessions. Worktree, branch, container preserved. `--no-kill`
     /// skips tmux teardown. See #1868.
@@ -416,6 +421,7 @@ pub async fn run(profile: &str, command: SessionCommands) -> Result<()> {
         SessionCommands::Unsnooze(args) => unsnooze_session(profile, args).await,
         SessionCommands::Pin(args) => set_pin(profile, args, true).await,
         SessionCommands::Unpin(args) => set_pin(profile, args, false).await,
+        SessionCommands::Adopt(args) => adopt_session(profile, args).await,
         SessionCommands::Archive(args) => archive_session(profile, args).await,
         SessionCommands::Unarchive(args) => unarchive_session(profile, args).await,
         SessionCommands::Restore(args) => restore_session(profile, args).await,
@@ -425,6 +431,31 @@ pub async fn run(profile: &str, command: SessionCommands) -> Result<()> {
         }
         SessionCommands::EmptyTrash => empty_trash(profile).await,
     }
+}
+
+async fn adopt_session(profile: &str, args: SessionIdArgs) -> Result<()> {
+    let storage = Storage::open_unwatched(profile)?;
+    let target = {
+        let instances = storage.load()?;
+        super::resolve_session(&args.identifier, &instances)?.clone()
+    };
+    anyhow::ensure!(
+        target.esterna,
+        "session {} is not an external herdr session",
+        target.title
+    );
+    let pane = target
+        .herdr_pane_id
+        .clone()
+        .context("external session has no herdr pane id")?;
+    let backend =
+        crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)?;
+    let _lifecycle_lock = storage
+        .acquire_instance_lifecycle_lock(&target.id)
+        .context("failed to acquire instance adoption lock")?;
+    crate::daemon::regia_import::adotta_sessione(&storage, backend, &target.id)?;
+    println!("✓ Adopted session: {} (herdr pane {pane})", target.title);
+    Ok(())
 }
 
 async fn set_pin(profile: &str, args: SessionIdArgs, pinned: bool) -> Result<()> {

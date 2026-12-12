@@ -75,6 +75,7 @@ impl Instance {
             sandbox_launch: None,
             omp_capture_generation: None,
             herdr_pane_id: None,
+            esterna: false,
             lifecycle_generation: 0,
             resume_probe_failed_sid: None,
             resume_intent: ResumeIntent::Default,
