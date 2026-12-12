@@ -175,7 +175,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
         )}
         {error && <p className="text-meta text-status-error">{error}</p>}
         {azioneErrore && <p className="text-meta text-status-error">{azioneErrore}</p>}
-        {azioneOk && <p className="text-meta text-status-fresh">{azioneOk}</p>}
+        {azioneOk && <p className="text-meta text-status-fresh-idle">{azioneOk}</p>}
 
         <section className={`${CARD} py-3`}>
           <div className="flex flex-wrap items-center gap-3">
