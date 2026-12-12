@@ -19,6 +19,7 @@ use super::plugin::PluginCommands;
 use super::profile::ProfileCommands;
 use super::project::ProjectCommands;
 use super::ps::PsArgs;
+use super::regia::RegiaCommand;
 use super::remove::RemoveArgs;
 use super::sandbox::SandboxCommands;
 use super::send::SendArgs;
@@ -231,6 +232,12 @@ pub enum Commands {
         command: CityHallCommands,
     },
 
+    /// Guided regia board setup and configuration scan
+    Regia {
+        #[command(subcommand)]
+        command: RegiaCommand,
+    },
+
     /// Manage anonymous opt-in usage telemetry
     Telemetry {
         #[command(subcommand)]
@@ -376,6 +383,7 @@ pub const CLI_COMMAND_NAMES: &[&str] = &[
     "theme",
     "settings",
     "cityhall",
+    "regia",
     "telemetry",
     "mcp",
     "skill",
@@ -418,6 +426,7 @@ pub fn command_name(command: &Commands) -> Option<&'static str> {
         Commands::Theme { .. } => "theme",
         Commands::Settings { .. } => "settings",
         Commands::Cityhall { .. } => "cityhall",
+        Commands::Regia { .. } => "regia",
         Commands::Telemetry { .. } => "telemetry",
         Commands::Mcp { .. } => "mcp",
         Commands::Skill { .. } => "skill",
