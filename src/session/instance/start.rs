@@ -2307,30 +2307,15 @@ else:
             reply(
                 &mut socket,
                 &request,
-                serde_json::json!({"type": "session_snapshot", "snapshot": {"panes": []}}),
+                serde_json::json!({"type": "pane_info", "pane": {"pane_id": "w0:p9", "cwd": "/tmp/aoe-herdr-launch", "agent_status": "unknown"}}),
             );
             requests.push(request);
-
-            let (mut socket, _) = listener.accept().unwrap();
-            let request = read_request(&mut socket);
-            let id = request["id"].clone();
-            socket
-                .write_all(
-                    serde_json::json!({"id": id, "result": {"type": "subscription_started"}})
-                        .to_string()
-                        .as_bytes(),
-                )
-                .unwrap();
-            socket.write_all(b"\n").unwrap();
-            socket
-                .write_all(b"{\"event\":\"pane_created\",\"data\":{\"pane_id\":\"w0:p9\",\"cwd\":\"/tmp/aoe-herdr-launch\",\"agent\":null}}\n")
-                .unwrap();
-            requests.push(request);
-
-            let (mut socket, _) = listener.accept().unwrap();
-            let request = read_request(&mut socket);
-            reply(&mut socket, &request, serde_json::json!({"type": "ok"}));
-            requests.push(request);
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_request(&mut socket);
+                reply(&mut socket, &request, serde_json::json!({"type": "ok"}));
+                requests.push(request);
+            }
             requests
         });
 
@@ -2344,11 +2329,12 @@ else:
         assert_eq!(inst.herdr_pane_id.as_deref(), Some("w0:p9"));
 
         let requests = server.join().unwrap();
-        assert_eq!(requests[2]["method"], "terminal.open");
-        assert_eq!(requests[2]["params"]["folder"], "/tmp/aoe-herdr-launch");
-        assert_eq!(
-            requests[2]["params"]["argv"],
-            serde_json::json!(["sh", "-lc", "omp"])
-        );
+        assert_eq!(requests[0]["method"], "pane.split");
+        assert_eq!(requests[0]["params"]["cwd"], "/tmp/aoe-herdr-launch");
+        assert_eq!(requests[0]["params"]["direction"], "down");
+        assert_eq!(requests[1]["method"], "pane.send_text");
+        assert_eq!(requests[1]["params"]["pane_id"], "w0:p9");
+        assert_eq!(requests[2]["method"], "pane.send_keys");
+        assert_eq!(requests[2]["params"]["keys"], serde_json::json!(["Enter"]));
     }
 }
