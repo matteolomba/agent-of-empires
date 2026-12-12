@@ -1393,11 +1393,12 @@ mod tests {
 
     /// Runs the Rust tick on a parity fixture with a succeeding fake sender
     /// (the mirror of the Python harness fake runner) and compares every
-    /// normalized field of `expected-*.json` against the v1 output.
-    /// Known non-covered divergence: Python `tick_loop` always dispatches on
-    /// a free session, so live-dispatch parity (`in_flight`/azioni on a
-    /// non-expired entry) is not exercised by these fixtures — both scenarios
-    /// expire or have no queue entry, hence `azioni` must stay empty in both.
+    /// normalized field of `expected-*.json` against the v1 output. The fake
+    /// sender records every attempted send (`StubInvio.voci`, cross-checked
+    /// against `azioni` below), mirroring the harness's recorded `hc send`s.
+    /// `in_flight` modelling differs by side (see the dispatch tests): v1
+    /// reads `dispatch.log.jsonl` in `REGIA_HOME`, Rust derives it from the
+    /// queue's `Inviata` entries on still-working sessions.
     fn run_parity_fixture(suffisso: &str) -> (EsitoTick, InputFixture) {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/regia/parity");
@@ -1507,6 +1508,43 @@ mod tests {
         assert!(esito.azioni.is_empty());
         assert_eq!(esito.coda[0].stato, StatoVoceCoda::Scaduta);
         assert_eq!(esito.coda[0].tentativi, 0);
+    }
+
+    /// Live-dispatch parity (task 7.1): a non-expired approved entry on a
+    /// free idle session is dispatched exactly once by both sides (`hc send`
+    /// recorded by the fake runner / `Invio` stub) and lands `inviata` with
+    /// `tentativi` 1 and `ultimo_esito` `inviato`. The fixture carries an
+    /// empty `dispatch_log`: no prior v1 dispatch exists for this slice.
+    #[test]
+    fn parity_dispatch_libera_matches_v1_python_fixture() {
+        let (esito, _input) = run_parity_fixture("dispatch-libera");
+        assert_eq!(esito.azioni.len(), 1);
+        assert_eq!(esito.azioni[0].voce, "s-idle|change-uno|1.2");
+        assert_eq!(esito.azioni[0].esito, EsitoInvio::Inviato);
+        assert_eq!(esito.inviate, vec!["s-idle|change-uno|1.2".to_string()]);
+        assert_eq!(esito.coda[0].stato, StatoVoceCoda::Inviata);
+        assert_eq!(esito.coda[0].tentativi, 1);
+        assert_eq!(esito.coda[0].ultimo_esito, "inviato");
+    }
+
+    /// Live-dispatch parity (task 7.1): the same approved entry on a busy
+    /// (`working`) session is sent by neither side: no `azioni`, `tentativi`
+    /// still increments, state stays `approvata`, `ultimo_esito` unchanged.
+    /// `in_flight` modelling: the fixture seeds one prior v1 record in
+    /// `dispatch_log` for this (change, fetta) on the working session, so v1
+    /// `proponi` skips it via `in_flight`; Rust derives its `in_flight` from
+    /// `Inviata` queue entries (this entry is still `Approvata`, so not
+    /// included) and skips the proposal via the working-cwd and
+    /// already-queued checks instead — same normalized outcome, different
+    /// mechanism, no field divergence.
+    #[test]
+    fn parity_dispatch_occupata_matches_v1_python_fixture() {
+        let (esito, _input) = run_parity_fixture("dispatch-occupata");
+        assert!(esito.azioni.is_empty());
+        assert!(esito.inviate.is_empty());
+        assert_eq!(esito.coda[0].stato, StatoVoceCoda::Approvata);
+        assert_eq!(esito.coda[0].tentativi, 1);
+        assert_eq!(esito.coda[0].ultimo_esito, "");
     }
 
     /// Multi-state parity (task 7.1): an idle session on an open change for
