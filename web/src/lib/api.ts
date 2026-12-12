@@ -32,7 +32,13 @@ import type {
   SuggestionPresetEntry,
   SuggestionsSnapshot,
 } from "./types";
-import type { RegiaBoardResponse, RegiaMoveResponse, RegiaProjectsResponse, RegiaUndoResponse } from "./regiaBoard";
+import type {
+  RegiaBoardResponse,
+  RegiaMoveResponse,
+  RegiaProjectsResponse,
+  RegiaScanResponse,
+  RegiaUndoResponse,
+} from "./regiaBoard";
 import type { AcpAttachment, ConfigOptionDescriptor, PromptAttachmentInput } from "./acpTypes";
 import type { FreeTextOptions } from "./agentProfile";
 import { clearDeviceBindingSecret, getOrCreateDeviceBindingSecret } from "./deviceBinding";
@@ -4485,4 +4491,17 @@ export function moveRegiaCard(change: string, colonna: string, progetto?: string
 /** `POST /api/regia/board/undo`: undo the last move. */
 export function undoRegiaMove(): Promise<RegiaUndoResponse | null> {
   return fetchJson<RegiaUndoResponse>("/api/regia/board/undo", jsonInit("POST", {}));
+}
+
+/**
+ * `GET /api/regia/scan`: configuration findings of the served profile.
+ *
+ * Without roots the server scans the roots of the regia configuration; each
+ * root is sent as a repeated `root` parameter.
+ */
+export function fetchRegiaScan(roots: string[] = []): Promise<RegiaScanResponse | null> {
+  const params = new URLSearchParams();
+  for (const root of roots) params.append("root", root);
+  const query = roots.length > 0 ? `?${params}` : "";
+  return fetchJson<RegiaScanResponse>(`/api/regia/scan${query}`);
 }

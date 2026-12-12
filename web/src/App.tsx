@@ -101,6 +101,7 @@ import { isPluginPaneId, resolvePaneIcon, usePluginPanes, type PluginPane } from
 import { PluginPaneBody } from "./components/plugin/PluginPane";
 import { SuggestionsView } from "./components/SuggestionsView";
 import { RegiaBoardView } from "./components/RegiaBoardView";
+import { RegiaScanPanel } from "./components/RegiaScanPanel";
 import { PluginSessionMenu, type SessionMenuRequest } from "./components/plugin/PluginSessionMenu";
 import {
   deleteWorkspaceSessions,
@@ -2765,6 +2766,7 @@ function AppContent({
               &larr; Back
             </button>
           </div>
+          <RegiaScanPanel />
           <RegiaBoardView readOnly={caps.readOnly} cityhall={caps.cityhall} />
         </div>
       );

@@ -201,6 +201,30 @@ export function sortCards(cards: RegiaCard[]): RegiaCard[] {
   );
 }
 
+/** One finding of `/api/regia/scan`: a path and a key name, never a value. */
+export interface RegiaScanSegnalazione {
+  percorso: string;
+  chiave: string;
+  tipo_problema: string;
+}
+
+/** `/api/regia/scan` body. */
+export interface RegiaScanResponse {
+  segnalazioni: RegiaScanSegnalazione[];
+  /** Why the list is empty, when it is not simply "nothing found". */
+  messaggio?: string;
+}
+
+/** Human labels of the scan problem types. */
+export const REGIA_TIPO_PROBLEMA_TITOLI: Record<string, string> = {
+  segreto_sospetto: "Secret-like key with a value",
+};
+
+/** Label of a problem type: a sentence when known, the server token otherwise. */
+export function tipoProblemaTitolo(tipo: string): string {
+  return REGIA_TIPO_PROBLEMA_TITOLI[tipo] ?? tipo;
+}
+
 /**
  * Optimistically moves a card between columns, marking it as manually moved.
  * Returns the same object when the card is missing or already in the target
