@@ -2,8 +2,10 @@
 //! the TUI strip and the web dashboard's strip.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Instant;
 
+use crate::regia::omp_metrics::{default_sessions_root, latest_session_file, MetricsCache};
 use crate::session::{Instance, Status};
 
 /// Fraction used at or above which the reading is Critical.
@@ -122,6 +124,12 @@ pub struct AgentMetric {
     pub rss_bytes: Option<u64>,
     pub procs: Option<usize>,
     pub sandboxed: bool,
+    /// Minutes spanned by the newest omp session file, for omp rows only.
+    pub durata_minuti: Option<u64>,
+    /// `totalTokens` summed over that session, for omp rows only.
+    pub tokeni: Option<u64>,
+    /// Provider cost of that session, rounded to four decimals like regia v1.
+    pub costo: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -160,6 +168,7 @@ pub(crate) struct MetricsSampler {
     last_host_cpu: Option<(u64, u64)>,
     last_process_cpu: HashMap<(u32, u64), f64>,
     last_pane_roots: PaneRoots,
+    session_cache: MetricsCache,
 }
 
 /// Reused when `list-panes` fails; start identities stop a recycled pid from seeding a walk.
@@ -219,12 +228,15 @@ impl MetricsSampler {
         if let Ok(panes) = crate::tmux::batch_pane_metadata() {
             self.last_pane_roots = PaneRoots::capture(panes, &processes);
         }
+        let sessions_root = default_sessions_root();
         let agents = aggregate_agents(
             instances,
             &processes,
             &self.last_pane_roots,
             elapsed,
             &self.last_process_cpu,
+            sessions_root.as_deref(),
+            &mut self.session_cache,
         );
         let counts = AgentCounts {
             agents: agents.len(),
@@ -315,6 +327,8 @@ fn aggregate_agents(
     roots: &PaneRoots,
     elapsed: Option<f64>,
     previous: &HashMap<(u32, u64), f64>,
+    sessions_root: Option<&Path>,
+    session_cache: &mut MetricsCache,
 ) -> Vec<AgentMetric> {
     let by_parent: HashMap<u32, Vec<u32>> = {
         let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -372,6 +386,8 @@ fn aggregate_agents(
             Some(name) => container_figures(&container_stats, name),
             None => host_figures(&pids, &by_pid, elapsed, previous),
         };
+        let (durata_minuti, tokeni, costo) =
+            omp_session_figures(inst, sessions_root, session_cache);
         rows.push(AgentMetric {
             id: inst.id.clone(),
             title: inst.title.clone(),
@@ -379,6 +395,9 @@ fn aggregate_agents(
             rss_bytes,
             procs,
             sandboxed: sandbox_container.is_some(),
+            durata_minuti,
+            tokeni,
+            costo,
         });
     }
 
@@ -409,6 +428,10 @@ fn aggregate_agents(
         let title = inst
             .map(|i| i.title.clone())
             .unwrap_or_else(|| rec.agent_name.clone());
+        let (durata_minuti, tokeni, costo) = match inst {
+            Some(inst) => omp_session_figures(inst, sessions_root, session_cache),
+            None => (None, None, None),
+        };
         rows.push(AgentMetric {
             id: rec.session_id,
             title,
@@ -416,6 +439,9 @@ fn aggregate_agents(
             rss_bytes,
             procs,
             sandboxed: sandbox_container.is_some(),
+            durata_minuti,
+            tokeni,
+            costo,
         });
     }
 
@@ -426,6 +452,38 @@ fn aggregate_agents(
             .then_with(|| a.id.cmp(&b.id))
     });
     rows
+}
+
+/// Duration, tokens and cost of the newest omp session for an instance.
+///
+/// Only an `omp` instance has such a session; a missing session file or an
+/// unreadable one leaves all three figures unknown rather than zero. The
+/// cache keys on the file's mtime and size, so a poll that finds the file
+/// unchanged does not re-read it.
+fn omp_session_figures(
+    inst: &Instance,
+    sessions_root: Option<&Path>,
+    cache: &mut MetricsCache,
+) -> (Option<u64>, Option<u64>, Option<f64>) {
+    if inst.tool != "omp" {
+        return (None, None, None);
+    }
+    let Some(sessions_root) = sessions_root else {
+        return (None, None, None);
+    };
+    let Some(path) = latest_session_file(Path::new(&inst.project_path), sessions_root) else {
+        return (None, None, None);
+    };
+    let Ok(metrics) = cache.get(&path) else {
+        return (None, None, None);
+    };
+    (
+        metrics.durata.map(|durata| durata.as_secs() / 60),
+        metrics.total_tokens,
+        metrics
+            .costo
+            .map(|costo| (costo * 10_000.0).round() / 10_000.0),
+    )
 }
 
 fn logical_cpus() -> usize {
@@ -575,5 +633,93 @@ mod tests {
                 processes.iter().map(|p| (p.pid, p)).collect();
             assert_eq!(roots.root_for(&inst, &by_pid), expected);
         }
+    }
+
+    const SESSION_HEADER: &str =
+        r#"{"type":"session","id":"s1","timestamp":"2026-01-01T10:00:00.000Z"}"#;
+    const SESSION_ASSISTANT: &str = r#"{"type":"message","timestamp":"2026-01-01T10:00:05.000Z","message":{"role":"assistant","usage":{"input":100,"output":50,"cacheRead":10,"cacheWrite":5,"totalTokens":165,"cost":{"total":0.01}}}}"#;
+    const SESSION_USAGE: &str = r#"{"type":"model_usage","timestamp":"2026-01-01T10:05:30.500Z","usage":{"input":20,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":30,"cost":{"total":0.005}}}"#;
+
+    fn omp_instance(cwd: &Path) -> Instance {
+        let mut inst = Instance::new("metrics-omp", &cwd.to_string_lossy());
+        inst.tool = "omp".to_string();
+        inst
+    }
+
+    /// Writes one session file into the bucket `cwd` hashes to.
+    fn write_session(cwd: &Path, sessions_root: &Path, contents: &str) -> std::path::PathBuf {
+        let bucket = crate::regia::omp_metrics::session_bucket_for(cwd, sessions_root);
+        std::fs::create_dir_all(&bucket).unwrap();
+        let path = bucket.join("2026-01-01T10-00-00-000Z_s1.jsonl");
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn omp_session_figures_read_duration_tokens_and_cost() {
+        let working = tempfile::tempdir().unwrap();
+        let sessions = tempfile::tempdir().unwrap();
+        let cwd = working.path();
+        write_session(
+            cwd,
+            sessions.path(),
+            &format!("{SESSION_HEADER}\n{SESSION_ASSISTANT}\n{SESSION_USAGE}\n"),
+        );
+        let mut cache = MetricsCache::new();
+        assert_eq!(
+            omp_session_figures(&omp_instance(cwd), Some(sessions.path()), &mut cache),
+            (Some(5), Some(195), Some(0.015))
+        );
+    }
+
+    #[test]
+    fn omp_session_figures_are_unknown_without_a_session_file() {
+        let working = tempfile::tempdir().unwrap();
+        let sessions = tempfile::tempdir().unwrap();
+        let mut cache = MetricsCache::new();
+        assert_eq!(
+            omp_session_figures(
+                &omp_instance(working.path()),
+                Some(sessions.path()),
+                &mut cache
+            ),
+            (None, None, None)
+        );
+        // A non-omp row never reads a session, even when one exists.
+        write_session(working.path(), sessions.path(), SESSION_ASSISTANT);
+        let mut other = omp_instance(working.path());
+        other.tool = "claude".to_string();
+        assert_eq!(
+            omp_session_figures(&other, Some(sessions.path()), &mut cache),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn omp_session_cache_does_not_reread_an_unchanged_file() {
+        let working = tempfile::tempdir().unwrap();
+        let sessions = tempfile::tempdir().unwrap();
+        let path = write_session(
+            working.path(),
+            sessions.path(),
+            &format!("{SESSION_ASSISTANT}\n{SESSION_USAGE}\n"),
+        );
+        let inst = omp_instance(working.path());
+        let mut cache = MetricsCache::new();
+        let first = omp_session_figures(&inst, Some(sessions.path()), &mut cache);
+        assert_eq!(first.1, Some(195));
+
+        // Same length, different content, mtime restored: the cache key still
+        // matches, so only a cache hit can keep the figures.
+        let metadata = std::fs::metadata(&path).unwrap();
+        let mtime = metadata.modified().unwrap();
+        std::fs::write(&path, "x".repeat(metadata.len() as usize)).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
+        assert_eq!(
+            omp_session_figures(&inst, Some(sessions.path()), &mut cache),
+            first
+        );
     }
 }

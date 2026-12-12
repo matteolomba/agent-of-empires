@@ -154,11 +154,30 @@ pub fn latest_session_file(cwd: &Path, sessions_root: &Path) -> Option<PathBuf> 
     newest_jsonl(&bucket)
 }
 
+/// Default omp session store: `<home>/.omp/agent/sessions`.
+///
+/// A `PI_CONFIG_DIR` override or a profile store
+/// (`~/.omp/profiles/<name>/agent/sessions`) is not resolved here: regia v1
+/// read the default store, and a session row carries no profile.
+pub fn default_sessions_root() -> Option<PathBuf> {
+    home_dir().map(|home| home.join(".omp").join("agent").join("sessions"))
+}
+
 /// Cache key of one read: the file's mtime and size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CacheKey {
     mtime: SystemTime,
     size: u64,
+}
+
+/// The session bucket [`latest_session_file`] reads for `cwd`, for tests that
+/// place fixture files in a temporary sessions root.
+#[cfg(test)]
+pub(crate) fn session_bucket_for(cwd: &Path, sessions_root: &Path) -> PathBuf {
+    let cwd = canonical_or_absolute(cwd);
+    let home = home_dir().map(|home| canonical_or_absolute(&home));
+    let temp_root = canonical_or_absolute(&std::env::temp_dir());
+    sessions_root.join(session_dir_name(&cwd, home.as_deref(), &temp_root))
 }
 
 /// Running totals while a session file is scanned.

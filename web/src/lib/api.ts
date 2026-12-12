@@ -648,6 +648,12 @@ export interface SystemHealthAgent {
   memory_bytes: number | null;
   procs: number | null;
   sandboxed: boolean;
+  /** Minutes spanned by the newest omp session; absent off omp or without one. */
+  durata_minuti?: number | null;
+  /** `totalTokens` summed over that session. */
+  tokeni?: number | null;
+  /** Provider cost of that session. */
+  costo?: number | null;
 }
 
 export interface SystemHealth {
