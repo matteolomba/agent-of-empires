@@ -99,7 +99,10 @@ impl SessionBackend for HerdrBackend {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                bail!("herdr did not report the new pane within {CREATE_DEADLINE:?}");
+                bail!(
+                    "herdr did not report the new pane within {:?}",
+                    CREATE_DEADLINE
+                );
             }
             events.set_read_timeout(Some(remaining))?;
             match events.next_event() {
@@ -126,7 +129,10 @@ impl SessionBackend for HerdrBackend {
                 Ok(None) => bail!("herdr closed the event stream while creating a pane"),
                 Err(error) => {
                     if is_read_timeout(&error) {
-                        bail!("herdr did not report the new pane within {CREATE_DEADLINE:?}");
+                        bail!(
+                            "herdr did not report the new pane within {:?}",
+                            CREATE_DEADLINE
+                        );
                     }
                     return Err(error).context("waiting for the herdr pane event");
                 }
@@ -315,6 +321,11 @@ mod tests {
                 )
                 .unwrap();
             socket.write_all(b"\n").unwrap();
+            // The split itself still succeeds: the pane is created, but no
+            // pane.created event ever names it.
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            reply(&mut socket, &request, json!({"type": "ok"}));
             // Hold the stream silent past the read deadline, then close.
             std::thread::sleep(Duration::from_millis(300));
         });
