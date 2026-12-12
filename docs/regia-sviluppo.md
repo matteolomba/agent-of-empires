@@ -30,6 +30,16 @@ fallimenti d'ambiente noti:
 Un `ERROR_SHARING_VIOLATION` sul disco `ext4.vhdx` di WSL blocca l'avvio della distro fino
 a un riavvio della macchina: non è un problema del fork.
 
+## CI del fork
+
+`.github/workflows/regia-ci.yml` su `ubuntu-latest`: build di tutti i target e clippy
+sono il gate vero. La suite lib (più i target piccoli) gira come gate con tre test
+upstream esclusi perché falliscono per motivi d'ambiente, non del fork: metadata tmux
+che cambia con la versione di tmux, stato globale dipendente dall'ordine, daemon
+`prime-agent` non installato. La suite di integrazione condivide un server tmux fra i
+test dello stesso binario e viene riportata senza bloccare (un server morto fa fallire
+insieme test non collegati).
+
 ## herdr
 
 herdr vive solo sulla macchina Linux con socket Unix (`~/.config/herdr/herdr.sock`). Il
