@@ -172,27 +172,40 @@ impl Instance {
         // durable recheck after the pre-launch hooks (which run without this
         // lock) lives in `reacquire_launch_locks_after_hooks`.
         self.ensure_startable()?;
-        // A remain-on-exit corpse still owns its physical name and must be recreated.
-        let session = self.tmux_session()?;
-        let corpse_pane = if session.exists_live() {
-            if !session.is_pane_dead() {
-                if let Some((key, _)) = handoff {
-                    self.complete_terminal_handoff_live_in(storage, key)?;
-                }
+        // herdr rows have no tmux pane: their substrate is the recorded herdr
+        // pane, alive exactly while the backend lists it. Terminal handoff is a
+        // tmux concept and is refused instead of silently skipped.
+        let corpse_pane = if self.runs_on_herdr() {
+            if handoff.is_some() {
+                anyhow::bail!("terminal handoff is not supported by the herdr backend");
+            }
+            if self.herdr_pane_is_live()? {
                 return Ok(LaunchSidOutcome::Skipped);
             }
-            if let Some((key, _)) = handoff {
-                if let Some(launch) = self
-                    .validate_terminal_handoff(storage, key)?
-                    .launch
-                    .as_ref()
-                {
-                    Self::ensure_terminal_handoff_pane_matches(session.name(), key, launch)?;
-                }
-            }
-            true
-        } else {
             false
+        } else {
+            // A remain-on-exit corpse still owns its physical name and must be recreated.
+            let session = self.tmux_session()?;
+            if session.exists_live() {
+                if !session.is_pane_dead() {
+                    if let Some((key, _)) = handoff {
+                        self.complete_terminal_handoff_live_in(storage, key)?;
+                    }
+                    return Ok(LaunchSidOutcome::Skipped);
+                }
+                if let Some((key, _)) = handoff {
+                    if let Some(launch) = self
+                        .validate_terminal_handoff(storage, key)?
+                        .launch
+                        .as_ref()
+                    {
+                        Self::ensure_terminal_handoff_pane_matches(session.name(), key, launch)?;
+                    }
+                }
+                true
+            } else {
+                false
+            }
         };
         if !require_tracked_row {
             // A default-store no-op on a live pane needs no durable launch row.
@@ -702,12 +715,21 @@ impl Instance {
                 id: intent.id,
                 generation: self.lifecycle_generation,
             });
-        let session = self.tmux_session()?;
-        if session.exists_live() {
-            anyhow::bail!(
-                "session {} gained a tmux pane before its reserved launch",
-                self.id
-            );
+        let herdr = self.runs_on_herdr();
+        let session = if herdr {
+            None
+        } else {
+            let session = self.tmux_session()?;
+            if session.exists_live() {
+                anyhow::bail!(
+                    "session {} gained a tmux pane before its reserved launch",
+                    self.id
+                );
+            }
+            Some(session)
+        };
+        if herdr && handoff_key.is_some() {
+            anyhow::bail!("terminal handoff is not supported by the herdr backend");
         }
 
         // A takeover can replace the pane without changing the agent or the execution, and a poller
@@ -829,59 +851,78 @@ impl Instance {
         } else {
             None
         };
-        let scope = crate::process::systemd::scope_prefix_for(&self.id, &self.id, profile);
-        let recorded_scopes = self.terminal_scopes.clone();
-        let resolved_scopes = match recorded_scopes.as_deref() {
-            Some(scopes)
-                if !scopes
-                    .contains(&crate::process::worker_registry::ScopeOwnership::Unresolved) =>
-            {
-                None
-            }
-            recorded => crate::process::systemd::resolve_unknown_scopes(&self.id, recorded).ok(),
+        // A herdr pane is not a systemd scope: the tmux-only scope bookkeeping is
+        // skipped, and the handoff record it also writes was refused above.
+        let scope = if herdr {
+            None
+        } else {
+            let scope = crate::process::systemd::scope_prefix_for(&self.id, &self.id, profile);
+            let recorded_scopes = self.terminal_scopes.clone();
+            let resolved_scopes = match recorded_scopes.as_deref() {
+                Some(scopes)
+                    if !scopes
+                        .contains(&crate::process::worker_registry::ScopeOwnership::Unresolved) =>
+                {
+                    None
+                }
+                recorded => {
+                    crate::process::systemd::resolve_unknown_scopes(&self.id, recorded).ok()
+                }
+            };
+            let generation = self.lifecycle_generation;
+            self.terminal_scopes = Some(storage.update(|rows, _| {
+                let row = rows
+                    .iter_mut()
+                    .find(|row| row.id == self.id)
+                    .ok_or(LifecycleReservationError::Superseded)?;
+                anyhow::ensure!(
+                    row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation),
+                    LifecycleReservationError::Superseded
+                );
+                if let Some(key) = handoff_key {
+                    row.validate_terminal_handoff(storage, key)?;
+                    row.terminal_handoff
+                        .as_mut()
+                        .expect("validated handoff")
+                        .launch = handoff_launch;
+                }
+                if let Some(resolved) = resolved_scopes.as_ref() {
+                    if row.terminal_scopes == recorded_scopes {
+                        row.terminal_scopes = Some(resolved.clone());
+                    }
+                }
+                let scopes = row.terminal_scopes.get_or_insert_with(|| {
+                    vec![crate::process::worker_registry::ScopeOwnership::Unresolved]
+                });
+                if let Some(scope) = &scope {
+                    let owned = scope.ownership();
+                    if !scopes.contains(&owned) {
+                        scopes.push(owned);
+                    }
+                }
+                Ok(scopes.clone())
+            })?);
+            scope
         };
-        let generation = self.lifecycle_generation;
-        self.terminal_scopes = Some(storage.update(|rows, _| {
-            let row = rows
-                .iter_mut()
-                .find(|row| row.id == self.id)
-                .ok_or(LifecycleReservationError::Superseded)?;
-            anyhow::ensure!(
-                row.lifecycle_reservation_is_owned(LifecycleOperation::Launch, generation),
-                LifecycleReservationError::Superseded
-            );
-            if let Some(key) = handoff_key {
-                row.validate_terminal_handoff(storage, key)?;
-                row.terminal_handoff
-                    .as_mut()
-                    .expect("validated handoff")
-                    .launch = handoff_launch;
-            }
-            if let Some(resolved) = resolved_scopes.as_ref() {
-                if row.terminal_scopes == recorded_scopes {
-                    row.terminal_scopes = Some(resolved.clone());
-                }
-            }
-            let scopes = row.terminal_scopes.get_or_insert_with(|| {
-                vec![crate::process::worker_registry::ScopeOwnership::Unresolved]
-            });
-            if let Some(scope) = &scope {
-                let owned = scope.ownership();
-                if !scopes.contains(&owned) {
-                    scopes.push(owned);
-                }
-            }
-            Ok(scopes.clone())
-        })?);
-        session.create_with_size_env_and_container_env(
-            &self.project_path,
-            prepared.command.as_deref(),
-            size,
-            profile,
-            &prepared.launch_env.pane,
-            &prepared.launch_env.container,
-            scope.as_ref(),
-        )?;
+        let session_name = if herdr {
+            self.create_herdr_launch_pane(prepared.command.as_deref(), size, profile)?
+                .name
+        } else {
+            // A tmux launch owns the row's pane from here on: a herdr id left
+            // by an earlier launch must not outlive it.
+            self.herdr_pane_id = None;
+            let session = session.as_ref().expect("tmux launch resolved a session");
+            session.create_with_size_env_and_container_env(
+                &self.project_path,
+                prepared.command.as_deref(),
+                size,
+                profile,
+                &prepared.launch_env.pane,
+                &prepared.launch_env.container,
+                scope.as_ref(),
+            )?;
+            session.name().to_owned()
+        };
         // The pane runs the command from here on, so its startup prompt may be read before
         // any later step of this launch can still fail.
         self.launch_created_pane = true;
@@ -895,13 +936,17 @@ impl Instance {
                 None,
             )?;
         }
-        if let Some(metadata) = omp_capture_metadata.as_ref() {
-            let pane_generation =
-                crate::tmux::env::get_env(session.name(), crate::tmux::env::AOE_OMP_LAUNCH_ID_KEY);
-            if !omp_generation_published
-                || pane_generation.as_deref() != Some(metadata.launch_id.as_str())
-            {
-                omp_capture_metadata = None;
+        if !herdr {
+            if let Some(metadata) = omp_capture_metadata.as_ref() {
+                let pane_generation = crate::tmux::env::get_env(
+                    &session_name,
+                    crate::tmux::env::AOE_OMP_LAUNCH_ID_KEY,
+                );
+                if !omp_generation_published
+                    || pane_generation.as_deref() != Some(metadata.launch_id.as_str())
+                {
+                    omp_capture_metadata = None;
+                }
             }
         }
 
@@ -912,7 +957,7 @@ impl Instance {
         test_support::observe(self, test_support::FinalizePhase::Before);
 
         self.finalize_launch_with_store(
-            session.name(),
+            &session_name,
             storage,
             &prepared.expected_conversation,
             omp_capture_metadata,
@@ -925,6 +970,29 @@ impl Instance {
             Some(sid) => LaunchSidOutcome::Existing { sid },
             None => LaunchSidOutcome::Fresh { pinned_prior_sid },
         })
+    }
+
+    /// Create the launch pane on the herdr substrate and record its id on the
+    /// row, so restart, attach, send and status polling address this pane.
+    fn create_herdr_launch_pane(
+        &mut self,
+        command: Option<&str>,
+        size: Option<(u16, u16)>,
+        profile: &str,
+    ) -> Result<crate::session::backend::SessionHandle> {
+        let backend =
+            crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)?;
+        let spec = crate::session::backend::SessionSpec {
+            instance_id: &self.id,
+            title: &self.title,
+            cwd: &self.project_path,
+            command,
+            profile,
+            size,
+        };
+        let handle = backend.create(&spec)?;
+        self.herdr_pane_id = Some(handle.name.clone());
+        Ok(handle)
     }
 
     fn apply_prepared_launch_state(
@@ -1068,23 +1136,30 @@ impl Instance {
         confirm_desired_conversation: bool,
     ) -> Result<()> {
         let profile = storage.storage().profile();
-        if let Some(metadata) = omp_capture_metadata.as_ref() {
-            let published = serde_json::to_string(metadata).ok().and_then(|encoded| {
-                crate::tmux::env::set_hidden_env(
-                    session_name,
-                    crate::tmux::env::AOE_OMP_CAPTURE_META_KEY,
-                    &encoded,
-                )
-                .and_then(|()| {
+        // The pane this launch created decides the substrate: a row recording
+        // a herdr pane has no tmux environment to configure.
+        let herdr = self.herdr_pane_id.is_some();
+        // A herdr pane has no tmux environment: the capture metadata and the
+        // sid marker stay on the row and in the agent's own files.
+        if !herdr {
+            if let Some(metadata) = omp_capture_metadata.as_ref() {
+                let published = serde_json::to_string(metadata).ok().and_then(|encoded| {
                     crate::tmux::env::set_hidden_env(
                         session_name,
-                        crate::tmux::env::AOE_OMP_CAPTURE_READY_KEY,
-                        &metadata.launch_id,
+                        crate::tmux::env::AOE_OMP_CAPTURE_META_KEY,
+                        &encoded,
                     )
-                })
-                .ok()
-            });
-            let _ = published;
+                    .and_then(|()| {
+                        crate::tmux::env::set_hidden_env(
+                            session_name,
+                            crate::tmux::env::AOE_OMP_CAPTURE_READY_KEY,
+                            &metadata.launch_id,
+                        )
+                    })
+                    .ok()
+                });
+                let _ = published;
+            }
         }
 
         let desired = confirm_desired_conversation.then(|| {
@@ -1106,56 +1181,58 @@ impl Instance {
             anyhow::bail!("durable publication was not confirmed; durable reconciliation was attempted but may be unavailable, and the pane may remain if reservation verification or teardown fails");
         }
 
-        // Skip outcomes leave AOE_CAPTURED_SESSION_ID untouched: this path
-        // runs before any poller publish, so env is empty for fresh sessions.
-        let publish_sid = matches!(outcome, SidPersistOutcome::Published);
-        let previous_captured = if publish_sid {
-            None
-        } else {
-            crate::tmux::env::get_hidden_env(
-                session_name,
-                crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
-            )
-        };
-        let captured_sid: Option<String> = if publish_sid {
-            self.agent_session_id.clone()
-        } else {
-            None
-        };
+        if !herdr {
+            // Skip outcomes leave AOE_CAPTURED_SESSION_ID untouched: this path
+            // runs before any poller publish, so env is empty for fresh sessions.
+            let publish_sid = matches!(outcome, SidPersistOutcome::Published);
+            let previous_captured = if publish_sid {
+                None
+            } else {
+                crate::tmux::env::get_hidden_env(
+                    session_name,
+                    crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
+                )
+            };
+            let captured_sid: Option<String> = if publish_sid {
+                self.agent_session_id.clone()
+            } else {
+                None
+            };
 
-        let mut entries: Vec<(&str, &str, &str)> = vec![(
-            session_name,
-            crate::tmux::env::AOE_INSTANCE_ID_KEY,
-            &self.id,
-        )];
-        if let Some(sid) = &captured_sid {
-            entries.push((
+            let mut entries: Vec<(&str, &str, &str)> = vec![(
                 session_name,
-                crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
-                sid.as_str(),
-            ));
-        }
-        if let Err(e) = crate::tmux::env::set_hidden_env_batch(&entries) {
-            let keys: Vec<&str> = entries.iter().map(|(_, k, _)| *k).collect();
-            tracing::warn!(target: "session.store",
-            "Failed to set tmux env keys [{}] at finalize_launch: {}", keys.join(", "), e);
-        }
-        if let Some(previous) = previous_captured {
-            let _ = crate::tmux::env::set_hidden_env(
-                session_name,
-                crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
-                &previous,
-            );
-        }
-
-        if publish_sid && self.agent_session_id.is_none() {
-            if let Err(e) = crate::tmux::env::remove_hidden_env(
-                session_name,
-                crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
-            ) {
+                crate::tmux::env::AOE_INSTANCE_ID_KEY,
+                &self.id,
+            )];
+            if let Some(sid) = &captured_sid {
+                entries.push((
+                    session_name,
+                    crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
+                    sid.as_str(),
+                ));
+            }
+            if let Err(e) = crate::tmux::env::set_hidden_env_batch(&entries) {
+                let keys: Vec<&str> = entries.iter().map(|(_, k, _)| *k).collect();
                 tracing::warn!(target: "session.store",
-                instance = %self.id,
-                "Failed to clear captured sid in tmux env: {}", e);
+                "Failed to set tmux env keys [{}] at finalize_launch: {}", keys.join(", "), e);
+            }
+            if let Some(previous) = previous_captured {
+                let _ = crate::tmux::env::set_hidden_env(
+                    session_name,
+                    crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
+                    &previous,
+                );
+            }
+
+            if publish_sid && self.agent_session_id.is_none() {
+                if let Err(e) = crate::tmux::env::remove_hidden_env(
+                    session_name,
+                    crate::tmux::env::AOE_CAPTURED_SESSION_ID_KEY,
+                ) {
+                    tracing::warn!(target: "session.store",
+                    instance = %self.id,
+                    "Failed to clear captured sid in tmux env: {}", e);
+                }
             }
         }
 
@@ -1168,36 +1245,41 @@ impl Instance {
         self.last_start_time = Some(std::time::Instant::now());
 
         // Apply status bar options in a background thread to avoid blocking
-        // the TUI on the multiple tmux subprocess calls they require.
-        let session_name = session_name.to_string();
-        let instance_id_for_log = self.id.clone();
-        let title = self.title.clone();
-        let branch = self.worktree_info.as_ref().map(|w| w.branch.clone());
-        let sandbox = self.sandbox_display();
-        let options_profile = profile.to_string();
-        match std::thread::Builder::new()
-            .name(format!("finalize-tmux-{}", instance_id_for_log))
-            .spawn(move || {
-                if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::tmux::status_bar::apply_all_tmux_options(
-                        &session_name,
-                        &title,
-                        branch.as_deref(),
-                        sandbox.as_ref(),
-                        &options_profile,
+        // the TUI on the multiple tmux subprocess calls they require. herdr has
+        // no tmux status bar to configure.
+        if !herdr {
+            let session_name = session_name.to_string();
+            let instance_id_for_log = self.id.clone();
+            let title = self.title.clone();
+            let branch = self.worktree_info.as_ref().map(|w| w.branch.clone());
+            let sandbox = self.sandbox_display();
+            let options_profile = profile.to_string();
+            match std::thread::Builder::new()
+                .name(format!("finalize-tmux-{}", instance_id_for_log))
+                .spawn(move || {
+                    if let Err(panic) =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::tmux::status_bar::apply_all_tmux_options(
+                                &session_name,
+                                &title,
+                                branch.as_deref(),
+                                sandbox.as_ref(),
+                                &options_profile,
+                            );
+                        }))
+                    {
+                        tracing::error!(target: "session.store", "finalize-tmux thread panicked: {:?}", panic);
+                    }
+                })
+            {
+                Ok(_handle) => {}
+                Err(e) => {
+                    tracing::error!(target: "session.store",
+                        session = %instance_id_for_log,
+                        error = %e,
+                        "Failed to spawn finalize-tmux thread"
                     );
-                })) {
-                    tracing::error!(target: "session.store", "finalize-tmux thread panicked: {:?}", panic);
                 }
-            })
-        {
-            Ok(_handle) => {}
-            Err(e) => {
-                tracing::error!(target: "session.store",
-                    session = %instance_id_for_log,
-                    error = %e,
-                    "Failed to spawn finalize-tmux thread"
-                );
             }
         }
         Ok(())
@@ -2186,6 +2268,87 @@ else:
         assert_eq!(
             instance.attested_claude_store_route(&container_launch),
             None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_herdr_launch_creates_its_pane_and_records_it() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        use crate::session::backend::herdr_backend::with_test_socket;
+        use serde_json::Value;
+
+        fn read_request(socket: &mut UnixStream) -> Value {
+            let mut line = String::new();
+            BufReader::new(&*socket).read_line(&mut line).unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+        fn reply(socket: &mut UnixStream, request: &Value, result: Value) {
+            let id = request["id"].clone();
+            socket
+                .write_all(
+                    serde_json::json!({ "id": id, "result": result })
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            socket.write_all(b"\n").unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            reply(
+                &mut socket,
+                &request,
+                serde_json::json!({"type": "session_snapshot", "snapshot": {"panes": []}}),
+            );
+            requests.push(request);
+
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            let id = request["id"].clone();
+            socket
+                .write_all(
+                    serde_json::json!({"id": id, "result": {"type": "subscription_started"}})
+                        .to_string()
+                        .as_bytes(),
+                )
+                .unwrap();
+            socket.write_all(b"\n").unwrap();
+            socket
+                .write_all(b"{\"event\":\"pane_created\",\"data\":{\"pane_id\":\"w0:p9\",\"cwd\":\"/tmp/aoe-herdr-launch\",\"agent\":null}}\n")
+                .unwrap();
+            requests.push(request);
+
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            reply(&mut socket, &request, serde_json::json!({"type": "ok"}));
+            requests.push(request);
+            requests
+        });
+
+        let mut inst = Instance::new("herdr launch", "/tmp/aoe-herdr-launch");
+        inst.tool = "omp".into();
+        let handle = with_test_socket(&path, || {
+            inst.create_herdr_launch_pane(Some("omp"), None, "main")
+        })
+        .unwrap();
+        assert_eq!(handle.name, "w0:p9");
+        assert_eq!(inst.herdr_pane_id.as_deref(), Some("w0:p9"));
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests[2]["method"], "terminal.open");
+        assert_eq!(requests[2]["params"]["folder"], "/tmp/aoe-herdr-launch");
+        assert_eq!(
+            requests[2]["params"]["argv"],
+            serde_json::json!(["sh", "-lc", "omp"])
         );
     }
 }

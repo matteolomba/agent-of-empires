@@ -157,6 +157,12 @@ impl Instance {
     pub(super) fn kill_clean_locked(&self) -> Result<()> {
         use crate::tmux::utils::{probe_pane, PaneProbe};
         self.capture_poller.stop();
+        if let Some(pane) = self.kill_herdr_pane() {
+            let native = self
+                .prime_runtime()
+                .map_or(Ok(()), |runtime| runtime.cleanup());
+            return combine_teardown_results(pane, native);
+        }
         let pane = self.tmux_session().and_then(|session| {
             match probe_pane(session.name()) {
                 PaneProbe::Missing => return Ok(()),
@@ -221,6 +227,27 @@ impl Instance {
         })
     }
 
+    /// Close the herdr pane this row records, if any. An already-absent pane is
+    /// a successful teardown, like the tmux probe treats `Missing`. `None` when
+    /// the row records no herdr pane, so the tmux path stays in charge.
+    fn kill_herdr_pane(&self) -> Option<Result<()>> {
+        let handle = self.herdr_handle()?;
+        Some(
+            crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)
+                .and_then(|backend| {
+                    if backend
+                        .list()?
+                        .iter()
+                        .any(|session| session.handle == handle)
+                    {
+                        backend.kill(&handle)
+                    } else {
+                        Ok(())
+                    }
+                }),
+        )
+    }
+
     pub(crate) fn kill_clean_in(&self, storage: &dyn crate::session::SessionStore) -> Result<u64> {
         storage.check_available()?;
         let _lifecycle_lock = storage
@@ -258,7 +285,10 @@ impl Instance {
 
     pub(crate) fn kill_locked(&self) -> Result<()> {
         self.capture_poller.stop();
-        let pane = self.tmux_session().and_then(|session| session.kill());
+        let pane = match self.kill_herdr_pane() {
+            Some(pane) => pane,
+            None => self.tmux_session().and_then(|session| session.kill()),
+        };
         let native = self
             .prime_runtime()
             .map_or(Ok(()), |runtime| runtime.cleanup());
@@ -1536,5 +1566,52 @@ mod tests {
             serde_json::to_value(Status::Stopped).unwrap(),
             "the stored status is Stopped before the pane dies"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_herdr_pane_is_closed_through_the_backend() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        use crate::session::backend::herdr_backend::with_test_socket;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let reply = |result: serde_json::Value| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let id = request["id"].clone();
+                socket
+                    .write_all(
+                        serde_json::json!({"id": id, "result": result})
+                            .to_string()
+                            .as_bytes(),
+                    )
+                    .unwrap();
+                socket.write_all(b"\n").unwrap();
+                request
+            };
+            // 1. session.snapshot lists the recorded pane.
+            reply(serde_json::json!({
+                "type": "session_snapshot",
+                "snapshot": {"panes": [{"pane_id": "w0:p9", "cwd": "/tmp/aoe-herdr-kill"}]}
+            }));
+            // 2. pane.close of that pane.
+            reply(serde_json::json!({"type": "ok"}))
+        });
+
+        let mut inst = Instance::new("herdr kill", "/tmp/aoe-herdr-kill");
+        inst.tool = "omp".into();
+        inst.herdr_pane_id = Some("w0:p9".into());
+        with_test_socket(&path, || inst.kill_locked()).unwrap();
+
+        let request = server.join().unwrap();
+        assert_eq!(request["method"], "pane.close");
+        assert_eq!(request["params"], serde_json::json!({"pane_id": "w0:p9"}));
     }
 }

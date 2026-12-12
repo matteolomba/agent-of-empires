@@ -74,6 +74,7 @@ impl Instance {
             active_execution: None,
             sandbox_launch: None,
             omp_capture_generation: None,
+            herdr_pane_id: None,
             lifecycle_generation: 0,
             resume_probe_failed_sid: None,
             resume_intent: ResumeIntent::Default,
@@ -1039,6 +1040,25 @@ impl Instance {
     /// structured row repair path.
     pub fn is_structured(&self) -> bool {
         self.view == View::Structured
+    }
+
+    /// Whether this session's agent profile runs on the herdr substrate.
+    /// `omp` is herdr-backed; every other tool stays on tmux.
+    pub(crate) fn runs_on_herdr(&self) -> bool {
+        crate::session::backend::backend_for_tool(&self.tool)
+            == crate::session::backend::BackendKind::Herdr
+    }
+
+    /// The herdr pane this row records, as a backend handle. `None` means no
+    /// herdr pane was ever recorded (tmux session, or a row from before the
+    /// field existed), so no herdr operation can address one.
+    pub(crate) fn herdr_handle(&self) -> Option<crate::session::backend::SessionHandle> {
+        self.herdr_pane_id
+            .as_ref()
+            .map(|pane| crate::session::backend::SessionHandle {
+                backend: crate::session::backend::BackendKind::Herdr,
+                name: pane.clone(),
+            })
     }
 
     /// Require an asserted or worker-proven native store before planning a terminal handoff.
