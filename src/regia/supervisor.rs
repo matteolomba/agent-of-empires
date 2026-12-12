@@ -611,7 +611,12 @@ fn proponi(
         .collect();
     let chiavi_coda: BTreeSet<String> = coda
         .iter()
-        .filter(|voce| matches!(voce.stato, StatoVoceCoda::Approvata | StatoVoceCoda::Inviata))
+        .filter(|voce| {
+            matches!(
+                voce.stato,
+                StatoVoceCoda::Approvata | StatoVoceCoda::Inviata
+            )
+        })
         .map(VoceCoda::chiave)
         .collect();
     let mut proposte = Vec::new();
@@ -745,9 +750,10 @@ pub fn tick(input: &InputTick<'_>, mut invio: Option<&mut dyn Invio>) -> EsitoTi
         if ora.seconds_since(da) < FERMA_SOGLIA_MINUTI * SECONDI_PER_MINUTO {
             continue;
         }
-        let aperte = input.registro.voci.iter().any(|voce| {
-            voce.stato != Stato::Fatto && in_progetto(&info.cwd, &voce.progetto_path)
-        });
+        let aperte =
+            input.registro.voci.iter().any(|voce| {
+                voce.stato != Stato::Fatto && in_progetto(&info.cwd, &voce.progetto_path)
+            });
         if !aperte {
             continue;
         }
@@ -853,12 +859,7 @@ mod tests {
 
     const ROOT: &str = "/home/persona/sviluppo/progetto";
 
-    fn voce(
-        id: &str,
-        stato: Stato,
-        fette: &[(&str, &str, bool)],
-        file: &[&str],
-    ) -> Voce {
+    fn voce(id: &str, stato: Stato, fette: &[(&str, &str, bool)], file: &[&str]) -> Voce {
         Voce {
             id: id.to_string(),
             progetto: "progetto".to_string(),
@@ -883,7 +884,10 @@ mod tests {
     }
 
     fn registro(voci: Vec<Voce>) -> Registry {
-        Registry { schema: SCHEMA, voci }
+        Registry {
+            schema: SCHEMA,
+            voci,
+        }
     }
 
     fn sessione(id: &str, stato: StatoSessione, cwd: &str) -> Sessione {
@@ -977,15 +981,28 @@ mod tests {
 
     #[test]
     fn prompt_nel_formato_v1() {
-        assert_eq!(compone_prompt("1.2", " fai la cosa "), "Fetta 1.2: fai la cosa");
+        assert_eq!(
+            compone_prompt("1.2", " fai la cosa "),
+            "Fetta 1.2: fai la cosa"
+        );
         assert_eq!(chiave_proposta("s1", "change", "1.1"), "s1|change|1.1");
     }
 
     #[test]
     fn propone_collisione_su_file_condiviso() {
         let registro = registro(vec![
-            voce("a", Stato::InCorso, &[("1.1", "prima", false)], &["src/lib.rs"]),
-            voce("b", Stato::InCorso, &[("1.1", "prima", false)], &["src/lib.rs"]),
+            voce(
+                "a",
+                Stato::InCorso,
+                &[("1.1", "prima", false)],
+                &["src/lib.rs"],
+            ),
+            voce(
+                "b",
+                Stato::InCorso,
+                &[("1.1", "prima", false)],
+                &["src/lib.rs"],
+            ),
         ]);
         let sessioni = vec![sessione("s1", StatoSessione::Idle, ROOT)];
         let stato = StatoTick::default();
@@ -1011,7 +1028,13 @@ mod tests {
         )]);
         let sessioni = vec![sessione("s1", StatoSessione::Idle, ROOT)];
         let stato = StatoTick {
-            coda: vec![voce_coda("s1|a|1.1", "s1", "a", "1.1", Some(minuti(ora(), 1)))],
+            coda: vec![voce_coda(
+                "s1|a|1.1",
+                "s1",
+                "a",
+                "1.1",
+                Some(minuti(ora(), 1)),
+            )],
             ..StatoTick::default()
         };
         let mut stub = StubInvio::new(EsitoInvio::Inviato);
@@ -1040,7 +1063,13 @@ mod tests {
             &[],
         )]);
         let stato = StatoTick {
-            coda: vec![voce_coda("s1|a|1.1", "s1", "a", "1.1", Some(minuti(ora(), 1)))],
+            coda: vec![voce_coda(
+                "s1|a|1.1",
+                "s1",
+                "a",
+                "1.1",
+                Some(minuti(ora(), 1)),
+            )],
             ..StatoTick::default()
         };
         let occupate = vec![sessione("s1", StatoSessione::Working, ROOT)];
@@ -1079,7 +1108,13 @@ mod tests {
         )]);
         let sessioni = vec![sessione("s1", StatoSessione::Idle, ROOT)];
         let stato = StatoTick {
-            coda: vec![voce_coda("s1|a|1.1", "s1", "a", "1.1", Some(minuti(ora(), 31)))],
+            coda: vec![voce_coda(
+                "s1|a|1.1",
+                "s1",
+                "a",
+                "1.1",
+                Some(minuti(ora(), 31)),
+            )],
             ..StatoTick::default()
         };
         let mut stub = StubInvio::new(EsitoInvio::Inviato);
@@ -1129,10 +1164,15 @@ mod tests {
 
         // The episode restarts when the session becomes idle again; the idle
         // clock starts at the tick that observed the transition, as in v1.
-        let transizione = Istante::from_epoch_seconds(ora().epoch_seconds() + 121 * SECONDI_PER_MINUTO);
-        let quarto = tick(&input(&registro, &sessioni, &stato_da(&terzo), transizione), None);
+        let transizione =
+            Istante::from_epoch_seconds(ora().epoch_seconds() + 121 * SECONDI_PER_MINUTO);
+        let quarto = tick(
+            &input(&registro, &sessioni, &stato_da(&terzo), transizione),
+            None,
+        );
         assert!(quarto.segnalazioni.is_empty());
-        let dopo = Istante::from_epoch_seconds(transizione.epoch_seconds() + 121 * SECONDI_PER_MINUTO);
+        let dopo =
+            Istante::from_epoch_seconds(transizione.epoch_seconds() + 121 * SECONDI_PER_MINUTO);
         let quinto = tick(&input(&registro, &sessioni, &stato_da(&quarto), dopo), None);
         assert_eq!(quinto.segnalazioni.len(), 1);
     }
@@ -1171,8 +1211,18 @@ mod tests {
     #[test]
     fn determinismo_dell_ordine() {
         let registro = registro(vec![
-            voce("b", Stato::InCorso, &[("2.1", "seconda", false)], &["src/b.rs"]),
-            voce("a", Stato::InCorso, &[("1.1", "prima", false)], &["src/a.rs"]),
+            voce(
+                "b",
+                Stato::InCorso,
+                &[("2.1", "seconda", false)],
+                &["src/b.rs"],
+            ),
+            voce(
+                "a",
+                Stato::InCorso,
+                &[("1.1", "prima", false)],
+                &["src/a.rs"],
+            ),
         ]);
         let ordine_uno = vec![
             sessione("s2", StatoSessione::Idle, ROOT),
@@ -1212,7 +1262,13 @@ mod tests {
         let registro = registro(vec![voce("a", Stato::InCorso, &[], &[])]);
         let sessioni = vec![sessione("s1", StatoSessione::Idle, ROOT)];
         let stato = StatoTick {
-            coda: vec![voce_coda("s1|a|1.1", "s1", "a", "1.1", Some(minuti(ora(), 1)))],
+            coda: vec![voce_coda(
+                "s1|a|1.1",
+                "s1",
+                "a",
+                "1.1",
+                Some(minuti(ora(), 1)),
+            )],
             ..StatoTick::default()
         };
         let mut stub = StubInvio::new(EsitoInvio::Errore);

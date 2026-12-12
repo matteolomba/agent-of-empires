@@ -314,7 +314,8 @@ impl ApprovalQueue {
             fs::create_dir_all(parent)
                 .with_context(|| format!("creazione cartella {}", parent.display()))?;
         }
-        let json = serde_json::to_string_pretty(self).context("serializzazione stato approvazioni")?;
+        let json =
+            serde_json::to_string_pretty(self).context("serializzazione stato approvazioni")?;
         let tmp = scratch_path(path);
         let esito = (|| -> Result<()> {
             {
@@ -400,9 +401,12 @@ impl ApprovalQueue {
         let proposta = self.proposte.remove(posizione);
         let quando = now_utc_iso8601();
         let testo = if testo.trim().is_empty() {
-            format!("Procedi con la fetta {}: {}", proposta.fetta, proposta.titolo)
-                .trim()
-                .to_string()
+            format!(
+                "Procedi con la fetta {}: {}",
+                proposta.fetta, proposta.titolo
+            )
+            .trim()
+            .to_string()
         } else {
             testo.trim().to_string()
         };
@@ -555,10 +559,7 @@ fn cap_vec<T>(voci: &mut Vec<T>) {
 /// Scratch path next to `path`, unique per process and per call.
 fn scratch_path(path: &Path) -> PathBuf {
     let contatore = SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nome = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("stato");
+    let nome = path.file_name().and_then(|n| n.to_str()).unwrap_or("stato");
     path.with_file_name(format!(".{nome}.{}.{contatore}.tmp", std::process::id()))
 }
 
@@ -680,7 +681,9 @@ mod tests {
             tentativi: 1,
             ultimo_esito: "inviato".to_string(),
         });
-        queue.storia.push(evento("2026-01-01T00:00:00+00:00", "approvazione"));
+        queue
+            .storia
+            .push(evento("2026-01-01T00:00:00+00:00", "approvazione"));
         queue
             .snapshot
             .insert("p/c".to_string(), SnapshotVoce::default());
@@ -734,7 +737,10 @@ mod tests {
         migrate_from_supervisore(&sorgente).unwrap();
         let queue = ApprovalQueue::load(&dir.path().join(APPROVAZIONI_FILE)).unwrap();
         let salvato = serde_json::to_string(&queue).unwrap();
-        assert!(!salvato.contains("SEGRETO"), "nessun testo di prompt in storia");
+        assert!(
+            !salvato.contains("SEGRETO"),
+            "nessun testo di prompt in storia"
+        );
         assert!(!salvato.contains("prompt"));
         assert_eq!(queue.storia()[0].evento, "approvazione");
         assert_eq!(queue.storia()[0].esito, "approvata");
