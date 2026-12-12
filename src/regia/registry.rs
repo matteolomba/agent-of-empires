@@ -1291,4 +1291,72 @@ mod tests {
         assert!(voce.fette.is_empty());
         assert!(voce.file.is_empty());
     }
+
+    /// Paths differ per machine, so both sides normalize the fixture root to
+    /// `<ROOT>` and use forward slashes before comparing.
+    fn normalized(value: &serde_json::Value, root: &Path) -> serde_json::Value {
+        let root = root
+            .display()
+            .to_string()
+            .replace('\\', "/")
+            .trim_start_matches("//?/")
+            .to_string();
+        fn walk(value: &serde_json::Value, root: &str) -> serde_json::Value {
+            match value {
+                serde_json::Value::String(text) => {
+                    let text = text.replace('\\', "/");
+                    let text = text.trim_start_matches("//?/");
+                    serde_json::Value::String(text.replace(root, "<ROOT>"))
+                }
+                serde_json::Value::Array(items) => {
+                    serde_json::Value::Array(items.iter().map(|item| walk(item, root)).collect())
+                }
+                serde_json::Value::Object(map) => serde_json::Value::Object(
+                    map.iter()
+                        .map(|(key, value)| (key.clone(), walk(value, root)))
+                        .collect(),
+                ),
+                other => other.clone(),
+            }
+        }
+        walk(value, &root)
+    }
+
+    /// The golden files are the output of the regia v1 Python registry on this
+    /// fixture tree (generated once, committed): the port must agree with it
+    /// field by field, not just on the counts.
+    #[test]
+    fn matches_the_v1_python_output_on_the_golden_fixture() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/regia");
+        let golden = |name: &str| -> serde_json::Value {
+            serde_json::from_str(
+                &fs::read_to_string(root.join("golden").join(format!("{name}.json"))).unwrap(),
+            )
+            .unwrap()
+        };
+
+        let registry = build_registry(&[root.clone()]);
+        assert_eq!(
+            normalized(&serde_json::to_value(&registry).unwrap(), &root),
+            golden("registry"),
+            "registry differs from the v1 Python output"
+        );
+
+        let archived = scan_archived(
+            &[root.clone()],
+            Some(NaiveDate::from_ymd(2026, 12, 12).unwrap()),
+        );
+        assert_eq!(
+            normalized(&serde_json::to_value(&archived).unwrap(), &root),
+            golden("archived"),
+            "archived differs from the v1 Python output"
+        );
+
+        let report = impatto(&registry, "change-uno", "");
+        assert_eq!(
+            normalized(&serde_json::to_value(&report).unwrap(), &root),
+            golden("impatto"),
+            "impact report differs from the v1 Python output"
+        );
+    }
 }

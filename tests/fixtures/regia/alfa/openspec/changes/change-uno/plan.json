@@ -1,0 +1,12 @@
+{
+  "fette": {
+    "1": {"stato": "fatto", "file": ["src/condiviso.rs", "src/alfa.rs"]},
+    "2": {"stato": "bloccato", "file": ["src/alfa.rs", 42]},
+    "3": "not-a-dict"
+  },
+  "decisioni": [
+    {"id": "D1", "stato": "aperta"},
+    {"id": "D2", "stato": "chiusa"},
+    "not-a-dict"
+  ]
+}
