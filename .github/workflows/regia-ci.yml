@@ -54,4 +54,10 @@ jobs:
       - name: Test
         # The e2e target is feature-gated off by default; the web dashboard
         # feature is exercised by upstream, not by this fork's gate.
-        run: cargo test --locked
+        # omp_cached_poll_only_fetches_unobserved_titles is an upstream test
+        # whose process-wide fork counter is polluted by tests running in
+        # parallel (it is #[serial] against its own lock only); it runs alone
+        # in the next step instead of being dropped.
+        run: cargo test --locked -- --skip tmux::tests::omp_cached_poll_only_fetches_unobserved_titles
+      - name: Test (upstream flake, isolated)
+        run: cargo test --locked tmux::tests::omp_cached_poll_only_fetches_unobserved_titles -- --test-threads=1
