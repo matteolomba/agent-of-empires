@@ -6,4 +6,6 @@
 //! section, and reports collisions between changes. Nothing here writes inside
 //! the scanned projects; the only artefact is the registry file itself.
 
+pub mod approvals;
 pub mod registry;
+pub mod supervisor;
