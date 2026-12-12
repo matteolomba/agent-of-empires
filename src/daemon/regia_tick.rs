@@ -24,8 +24,10 @@ use anyhow::Context;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
+use crate::daemon::regia_dispatch::{Destinazione, HerdrAvvia};
 use crate::regia::approvals::{self, ApprovalQueue, APPROVAZIONI_FILE, STORIA_MAX};
-use crate::regia::registry::build_registry;
+use crate::regia::dispatch::{self, Avvia, ContestoDispatch, DispatchReport};
+use crate::regia::registry::{build_registry, Registry};
 use crate::regia::supervisor::{
     self, EsitoTick, InputTick, Istante, Sessione, SessioneRicordata, StatoSessione, StatoTick,
     StatoVoceCoda,
@@ -129,7 +131,27 @@ fn tick_once(
         return Ok(esito.sessioni);
     }
 
-    let aggiornata = applica_esito(&coda, &esito)?;
+    let mut aggiornata = applica_esito(&coda, &esito)?;
+    let mut avvia = HerdrAvvia::new(
+        profile,
+        destinazioni_dispatch(&coda, &registro),
+        state.session_service.file_watch.clone(),
+    );
+    let contesto = ContestoDispatch {
+        sessioni_attive: sessioni_attive(&sessioni),
+        ..ContestoDispatch::default()
+    };
+    if let Some(report) = dispatcha(&mut aggiornata, &contesto, &mut avvia, state.read_only) {
+        tracing::info!(
+            target: "server.regia_tick",
+            profile,
+            avviate = report.avviate.len(),
+            fallite = report.fallite.len(),
+            saltate = report.saltate.len(),
+            errore = report.errore.as_deref().unwrap_or(""),
+            "dispatch pass"
+        );
+    }
     if aggiornata != coda {
         if state.read_only {
             tracing::debug!(
@@ -142,6 +164,69 @@ fn tick_once(
         }
     }
     Ok(esito.sessioni)
+}
+
+/// One dispatch pass, or nothing at all in read-only mode.
+fn dispatcha(
+    coda: &mut ApprovalQueue,
+    contesto: &ContestoDispatch,
+    avvia: &mut dyn Avvia,
+    read_only: bool,
+) -> Option<DispatchReport> {
+    if read_only {
+        return None;
+    }
+    Some(dispatch::esegui(coda, contesto, avvia))
+}
+
+/// Where each queued voice runs: its project root and change id.
+///
+/// A change id matches the registry entry exactly; otherwise the project name
+/// picks the project root. A voice matching neither gets no destination and the
+/// launcher refuses it instead of running in an arbitrary directory.
+fn destinazioni_dispatch(
+    coda: &ApprovalQueue,
+    registro: &Registry,
+) -> BTreeMap<String, Destinazione> {
+    let mut destinazioni = BTreeMap::new();
+    for voce in coda.voci() {
+        let trovata = registro
+            .voci
+            .iter()
+            .find(|voce_registro| !voce.change.is_empty() && voce_registro.id == voce.change)
+            .or_else(|| {
+                registro.voci.iter().find(|voce_registro| {
+                    !voce.progetto.is_empty() && voce_registro.progetto == voce.progetto
+                })
+            });
+        if let Some(trovata) = trovata {
+            destinazioni.insert(
+                voce.id.clone(),
+                Destinazione {
+                    cwd: PathBuf::from(&trovata.progetto_path),
+                    change: if voce.change.is_empty() {
+                        trovata.id.clone()
+                    } else {
+                        voce.change.clone()
+                    },
+                },
+            );
+        }
+    }
+    destinazioni
+}
+
+/// Sessions already running a turn; the global cap counts them.
+fn sessioni_attive(sessioni: &[Sessione]) -> usize {
+    sessioni
+        .iter()
+        .filter(|sessione| {
+            matches!(
+                sessione.stato,
+                StatoSessione::Working | StatoSessione::Blocked
+            )
+        })
+        .count()
 }
 
 /// Where the served profile keeps its approval state.
@@ -611,5 +696,84 @@ mod tests {
         assert_eq!(stato_voce("errore"), StatoVoceCoda::Errore);
         assert_eq!(stato_voce("inviata"), StatoVoceCoda::Inviata);
         assert_eq!(stato_voce("boh"), StatoVoceCoda::Inviata);
+    }
+
+    #[derive(Default)]
+    struct AvviaConta {
+        chiamate: usize,
+    }
+
+    impl Avvia for AvviaConta {
+        fn avvia(
+            &mut self,
+            _piano: &crate::regia::dispatch::PianoDispatch,
+        ) -> crate::regia::dispatch::EsitoAvvio {
+            self.chiamate += 1;
+            crate::regia::dispatch::EsitoAvvio::Avviata {
+                sessione: format!("s{}", self.chiamate),
+            }
+        }
+    }
+
+    fn coda_approvata() -> ApprovalQueue {
+        serde_json::from_value(serde_json::json!({
+            "proposte": [],
+            "voci": [{
+                "id": "s1|change|1.2",
+                "sessione": "s1",
+                "progetto": "proj",
+                "change": "change",
+                "fetta": "1.2",
+                "titolo": "Other",
+                "testo": "procedura `miglioramenti`",
+                "stato": "approvata",
+                "approvata_il": "2026-01-01T00:00:00+00:00",
+                "tentativi": 0,
+                "ultimo_esito": ""
+            }],
+            "storia": [],
+            "snapshot": {},
+            "rifiutate": []
+        }))
+        .expect("approved queue")
+    }
+
+    #[test]
+    fn read_only_non_avvia_nulla() {
+        let mut coda = coda_approvata();
+        let prima = coda.clone();
+        let mut avvia = AvviaConta::default();
+        let report = dispatcha(&mut coda, &ContestoDispatch::default(), &mut avvia, true);
+        assert!(report.is_none());
+        assert_eq!(avvia.chiamate, 0);
+        assert_eq!(coda, prima);
+    }
+
+    #[test]
+    fn dispatch_fuori_read_only_avvia() {
+        let mut coda = coda_approvata();
+        let mut avvia = AvviaConta::default();
+        let report = dispatcha(&mut coda, &ContestoDispatch::default(), &mut avvia, false)
+            .expect("dispatch pass");
+        assert_eq!(report.avviate.len(), 1);
+        assert_eq!(avvia.chiamate, 1);
+        assert_eq!(coda.voci()[0].stato, approvals::STATO_INVIATA);
+    }
+
+    #[test]
+    fn active_sessions_are_working_or_blocked() {
+        let sessione = |stato| Sessione {
+            id: "s".to_string(),
+            stato,
+            cwd: String::new(),
+            nome: String::new(),
+        };
+        let sessioni = [
+            sessione(StatoSessione::Working),
+            sessione(StatoSessione::Blocked),
+            sessione(StatoSessione::Idle),
+            sessione(StatoSessione::Done),
+        ];
+        assert_eq!(sessioni_attive(&sessioni), 2);
     }
 }
