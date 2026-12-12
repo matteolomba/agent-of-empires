@@ -225,8 +225,10 @@ mod tests {
         socket.write_all(b"\n").unwrap();
     }
 
-    /// Serves `creazioni` create+prompt groups; `fallisci_apertura` makes the
-    /// first `terminal.open` answer with an error.
+    /// Serves `creazioni` create+prompt groups in the current split-based
+    /// protocol: pane.split (pane_info reply), the typed launch line, then
+    /// the prompt send gated on a snapshot reporting the agent idle.
+    /// `fallisci_apertura` makes the first pane.split answer with an error.
     fn serve(
         listener: UnixListener,
         cwd: String,
@@ -236,38 +238,8 @@ mod tests {
         std::thread::spawn(move || {
             let mut requests = Vec::new();
             for indice in 0..creazioni {
-                // 1. session.snapshot
-                let (mut socket, _) = listener.accept().unwrap();
-                let request = read_request(&mut socket);
-                requests.push(request.clone());
-                reply(
-                    &mut socket,
-                    &request,
-                    json!({"type": "session_snapshot", "snapshot": {"panes": []}}),
-                );
-                // 2. events.subscribe: ack, then the new pane.
-                let (mut socket, _) = listener.accept().unwrap();
-                let request = read_request(&mut socket);
-                requests.push(request.clone());
-                let id = request["id"].clone();
-                socket
-                    .write_all(
-                        json!({"id": id, "result": {"type": "subscription_started"}})
-                            .to_string()
-                            .as_bytes(),
-                    )
-                    .unwrap();
-                socket.write_all(b"\n").unwrap();
                 let pane = format!("w0:p{}", 9 + indice);
-                socket
-                    .write_all(
-                        format!(
-                            "{{\"event\":\"pane_created\",\"data\":{{\"pane_id\":\"{pane}\",\"cwd\":\"{cwd}\",\"agent\":null}}}}\n"
-                        )
-                        .as_bytes(),
-                    )
-                    .unwrap();
-                // 3. terminal.open
+                // 1. pane.split
                 let (mut socket, _) = listener.accept().unwrap();
                 let request = read_request(&mut socket);
                 requests.push(request.clone());
@@ -275,7 +247,7 @@ mod tests {
                     let id = request["id"].clone();
                     socket
                         .write_all(
-                            json!({"id": id, "error": "terminale non disponibile"})
+                            json!({"id": id, "error": {"code": "invalid_request", "message": "terminale non disponibile"}})
                                 .to_string()
                                 .as_bytes(),
                         )
@@ -283,17 +255,36 @@ mod tests {
                     socket.write_all(b"\n").unwrap();
                     continue;
                 }
-                reply(&mut socket, &request, json!({"type": "ok"}));
-                // 4. pane.send_text
+                reply(
+                    &mut socket,
+                    &request,
+                    json!({"type": "pane_info", "pane": {"pane_id": pane, "cwd": cwd, "agent_status": "unknown"}}),
+                );
+                // 2+3. launch line: send_text + Enter
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let request = read_request(&mut socket);
+                    reply(&mut socket, &request, json!({"type": "ok"}));
+                    requests.push(request);
+                }
+                // 4. session.snapshot: agent settled, prompt may go in.
                 let (mut socket, _) = listener.accept().unwrap();
                 let request = read_request(&mut socket);
                 requests.push(request.clone());
-                reply(&mut socket, &request, json!({"type": "ok"}));
-                // 5. pane.send_keys
-                let (mut socket, _) = listener.accept().unwrap();
-                let request = read_request(&mut socket);
-                requests.push(request.clone());
-                reply(&mut socket, &request, json!({"type": "ok"}));
+                reply(
+                    &mut socket,
+                    &request,
+                    json!({"type": "session_snapshot", "snapshot": {"panes": [{
+                        "pane_id": pane, "cwd": cwd, "agent": "omp", "agent_status": "idle"
+                    }]}}),
+                );
+                // 5+6. prompt: send_text + Enter
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let request = read_request(&mut socket);
+                    reply(&mut socket, &request, json!({"type": "ok"}));
+                    requests.push(request);
+                }
             }
             requests
         })
@@ -324,20 +315,18 @@ mod tests {
         let requests = server.join().unwrap();
         let aperti: Vec<_> = requests
             .iter()
-            .filter(|request| request["method"] == "terminal.open")
+            .filter(|request| request["method"] == "pane.split")
             .collect();
         assert_eq!(aperti.len(), 1);
-        assert_eq!(aperti[0]["params"]["folder"], json!(cwd));
-        assert!(aperti[0]["params"]["argv"][2]
-            .as_str()
-            .unwrap()
-            .starts_with("omp"));
+        assert_eq!(aperti[0]["params"]["cwd"], json!(cwd));
+        assert_eq!(aperti[0]["params"]["direction"], "down");
         let inviati: Vec<_> = requests
             .iter()
             .filter(|request| request["method"] == "pane.send_text")
             .collect();
-        assert_eq!(inviati.len(), 1);
-        assert_eq!(inviati[0]["params"]["text"], "fai la cosa");
+        // Launch line first, the prompt last.
+        assert_eq!(inviati.len(), 2);
+        assert_eq!(inviati[inviati.len() - 1]["params"]["text"], "fai la cosa");
 
         let righe = Storage::new_unwatched(PROFILE).unwrap().load().unwrap();
         assert_eq!(righe.len(), 1);
@@ -391,7 +380,7 @@ mod tests {
         let requests = server.join().unwrap();
         let aperti = requests
             .iter()
-            .filter(|request| request["method"] == "terminal.open")
+            .filter(|request| request["method"] == "pane.split")
             .count();
         assert_eq!(aperti, crate::regia::dispatch::CAP_AZIONI);
     }

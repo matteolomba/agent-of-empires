@@ -4,7 +4,7 @@
 //!
 //! | Operation | herdr |
 //! |---|---|
-//! | create | `terminal.open {place, folder, argv}` + the `pane.created` event for its id |
+//! | create | `pane.split {direction, cwd}` (reply carries the pane id), then the launch script typed into the pane |
 //! | list | `session.snapshot` panes, `agent_status` normalized |
 //! | send keys | `pane.send_text` then `pane.send_keys {keys: ["Enter"]}` |
 //! | kill | `pane.close` |
@@ -343,7 +343,10 @@ mod tests {
         let error = with_test_socket(&path, || {
             HerdrBackend.create(&spec("/work", None)).unwrap_err()
         });
-        assert!(error.to_string().contains("invalid_request"), "{error}");
+        assert!(
+            format!("{error:#}").contains("invalid_request"),
+            "{error:#}"
+        );
         server.join().unwrap();
     }
 
