@@ -353,8 +353,14 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/progetti", get(api::progetti))
         // Regia approval queue: read it, then approve or reject one proposal.
         .route("/api/regia/approvazioni", get(api::get_approvazioni))
-        .route("/api/regia/approva", post(api::approva))
-        .route("/api/regia/rifiuta", post(api::rifiuta))
+        .route(
+            "/api/regia/approva",
+            post(api::approva).layer(read_only.clone()),
+        )
+        .route(
+            "/api/regia/rifiuta",
+            post(api::rifiuta).layer(read_only.clone()),
+        )
         .route("/api/docker/status", get(api::docker_status))
         .route("/api/sandbox/image-status", get(api::sandbox_image_status))
         .route(
