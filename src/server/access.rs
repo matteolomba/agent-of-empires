@@ -472,6 +472,7 @@ pub(super) const CITYHALL_MUTATION_DENY: &[(&str, &str)] = &[
     ("POST", "/api/hooks/approve"),
     ("POST", "/api/regia/approva"),
     ("POST", "/api/regia/rifiuta"),
+    ("POST", "/api/regia/azioni"),
     // The board's manual moves live in the served profile's own state file.
     ("POST", "/api/regia/board/move"),
     ("POST", "/api/regia/board/undo"),
@@ -2176,6 +2177,12 @@ mod tests {
         ("POST", "/api/hooks/approve", Elevation::Elevated, "{}"),
         ("POST", "/api/regia/approva", Elevation::NotElevated, r#"{"id":"x"}"#),
         ("POST", "/api/regia/rifiuta", Elevation::NotElevated, r#"{"id":"x"}"#),
+        (
+            "POST",
+            "/api/regia/azioni",
+            Elevation::NotElevated,
+            r#"{"azione":"miglioramenti","change":"x"}"#,
+        ),
         ("POST", "/api/regia/board/move", Elevation::NotElevated, r#"{"change":"x","colonna":"fatto"}"#),
         ("POST", "/api/regia/board/undo", Elevation::NotElevated, "{}"),
         ("DELETE", "/mcp", Elevation::Unexercised(MCP_PROTOCOL), "{}"),

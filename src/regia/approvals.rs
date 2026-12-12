@@ -170,6 +170,10 @@ pub struct VoceCoda {
     /// Prompt text to send on dispatch.
     #[serde(default)]
     pub testo: String,
+    /// Optional model override for the dispatched session; empty means the
+    /// dispatcher's default.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub modello: String,
     /// One of `approvata`, `inviata`, `scaduta`, `errore`.
     #[serde(default)]
     pub stato: String,
@@ -420,6 +424,7 @@ impl ApprovalQueue {
             collisioni_basse: proposta.collisioni_basse,
             collisioni_alte: proposta.collisioni_alte,
             testo,
+            modello: String::new(),
             stato: STATO_APPROVATA.to_string(),
             approvata_il: quando.clone(),
             tentativi: 0,
@@ -464,6 +469,37 @@ impl ApprovalQueue {
             esito: "rifiutata".to_string(),
         });
         Ok(())
+    }
+
+    /// Entries approved or sent and still waiting for their dispatch.
+    pub fn pendenti(&self) -> usize {
+        self.voci
+            .iter()
+            .filter(|voce| voce.stato == STATO_APPROVATA || voce.stato == STATO_INVIATA)
+            .count()
+    }
+
+    /// Queues one already-approved action unless `cap` entries are pending.
+    ///
+    /// Returns `false`, changing nothing, when the pending entries already
+    /// reach `cap`. On success the entry is appended and one metadata-only
+    /// `azione` history event is recorded: the prompt text never enters the
+    /// history.
+    pub fn accoda_azione(&mut self, voce: VoceCoda, cap: usize) -> bool {
+        if self.pendenti() >= cap {
+            return false;
+        }
+        self.push_evento(EventoStoria {
+            quando: voce.approvata_il.clone(),
+            evento: "azione".to_string(),
+            sessione: voce.sessione.clone(),
+            progetto: voce.progetto.clone(),
+            change: voce.change.clone(),
+            fetta: voce.fetta.clone(),
+            esito: "approvata".to_string(),
+        });
+        self.voci.push(voce);
+        true
     }
 
     /// Imports one v1 `supervisore.json` into this queue.
@@ -564,7 +600,7 @@ fn scratch_path(path: &Path) -> PathBuf {
 }
 
 /// Current UTC time as an ISO 8601 timestamp with seconds precision.
-fn now_utc_iso8601() -> String {
+pub(crate) fn now_utc_iso8601() -> String {
     let secondi = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -676,6 +712,7 @@ mod tests {
             collisioni_basse: 0,
             collisioni_alte: 0,
             testo: "vai".to_string(),
+            modello: String::new(),
             stato: STATO_APPROVATA.to_string(),
             approvata_il: "2026-01-01T00:00:00+00:00".to_string(),
             tentativi: 1,
