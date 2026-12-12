@@ -102,6 +102,9 @@ describe("SystemHealthStrip", () => {
               memory_bytes: 1536 * 1024 ** 2,
               procs: 4,
               sandboxed: false,
+              durata_minuti: 125,
+              tokeni: 16_500,
+              costo: 0.015,
             },
             {
               id: "a2",
@@ -110,6 +113,9 @@ describe("SystemHealthStrip", () => {
               memory_bytes: null,
               procs: null,
               sandboxed: true,
+              durata_minuti: null,
+              tokeni: null,
+              costo: null,
             },
           ],
         })}
@@ -124,9 +130,12 @@ describe("SystemHealthStrip", () => {
     expect(screen.getByText("8G / 32G", { exact: false })).toBeTruthy();
     expect(screen.getByText("12%")).toBeTruthy();
     expect(screen.getByText("1.5G")).toBeTruthy();
+    expect(screen.getByText("2h 5m")).toBeTruthy();
+    expect(screen.getByText("16.5k")).toBeTruthy();
+    expect(screen.getByText("0.015")).toBeTruthy();
     // A sandboxed row is marked, and its missing figures read unknown.
     expect(screen.getByText("[container]")).toBeTruthy();
-    expect(screen.getAllByText("?").length).toBe(3);
+    expect(screen.getAllByText("?").length).toBe(6);
     cleanup();
 
     render(<Strip health={health({ agent_count: 0, proc_count: 0 })} />);

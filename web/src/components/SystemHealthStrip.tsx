@@ -4,7 +4,14 @@ import type { SystemHealth } from "../lib/api";
 import { useSystemHealth } from "../hooks/useSystemHealth";
 import { useSidebarCompact } from "../lib/sidebarCompact";
 import { useOutsideDismiss } from "./useOutsideDismiss";
-import { formatBytes, formatPercent, useSystemHealthEnabled } from "../lib/systemHealth";
+import {
+  formatBytes,
+  formatCost,
+  formatMinutes,
+  formatPercent,
+  formatTokens,
+  useSystemHealthEnabled,
+} from "../lib/systemHealth";
 
 /** Band colors mirror the TUI strip: calm reads as running green, warn as the
  *  waiting amber, critical as the error red. */
@@ -123,6 +130,9 @@ export function SystemHealthStrip({
                   <th className="text-right font-medium">CPU</th>
                   <th className="text-right font-medium">Mem</th>
                   <th className="text-right font-medium">Procs</th>
+                  <th className="text-right font-medium">Min</th>
+                  <th className="text-right font-medium">Tok</th>
+                  <th className="text-right font-medium">Cost</th>
                 </tr>
               </thead>
               <tbody>
@@ -135,6 +145,9 @@ export function SystemHealthStrip({
                     <td className="text-right">{formatPercent(agent.cpu_fraction)}</td>
                     <td className="text-right">{agent.memory_bytes == null ? "?" : formatBytes(agent.memory_bytes)}</td>
                     <td className="text-right">{agent.procs ?? "?"}</td>
+                    <td className="text-right">{formatMinutes(agent.durata_minuti)}</td>
+                    <td className="text-right">{formatTokens(agent.tokeni)}</td>
+                    <td className="text-right">{formatCost(agent.costo)}</td>
                   </tr>
                 ))}
               </tbody>
