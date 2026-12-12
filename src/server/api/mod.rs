@@ -547,6 +547,11 @@ mod tests {
             &["cancel_creation", "create_session", "review_creation_trust"],
         ),
         (
+            "regia.rs",
+            include_str!("regia.rs"),
+            &["approva", "rifiuta"],
+        ),
+        (
             "sessions/delete.rs",
             include_str!("sessions/delete.rs"),
             &[
