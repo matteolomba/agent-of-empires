@@ -7,5 +7,7 @@
 //! the scanned projects; the only artefact is the registry file itself.
 
 pub mod approvals;
+pub mod omp_metrics;
 pub mod registry;
+pub mod setup;
 pub mod supervisor;

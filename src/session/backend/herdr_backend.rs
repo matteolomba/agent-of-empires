@@ -287,8 +287,9 @@ mod tests {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
         let server = serve_create(listener);
-        let handle =
-            with_test_socket(&path, || HerdrBackend.create(&spec("/work", Some("omp"))).unwrap());
+        let handle = with_test_socket(&path, || {
+            HerdrBackend.create(&spec("/work", Some("omp"))).unwrap()
+        });
         assert_eq!(handle.backend, BackendKind::Herdr);
         assert_eq!(handle.name, "w0:p9");
         let requests = server.join().unwrap();
@@ -296,10 +297,7 @@ mod tests {
         assert_eq!(requests[1]["method"], "events.subscribe");
         assert_eq!(requests[2]["method"], "pane.split");
         assert_eq!(requests[2]["params"]["direction"], "down");
-        assert_eq!(
-            requests[2]["params"]["argv"],
-            json!(["sh", "-lc", "omp"])
-        );
+        assert_eq!(requests[2]["params"]["argv"], json!(["sh", "-lc", "omp"]));
     }
 
     #[test]
@@ -309,7 +307,11 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let request = read_request(&mut socket);
-            reply(&mut socket, &request, json!({"type": "session_snapshot", "snapshot": {"panes": []}}));
+            reply(
+                &mut socket,
+                &request,
+                json!({"type": "session_snapshot", "snapshot": {"panes": []}}),
+            );
             let (mut socket, _) = listener.accept().unwrap();
             let request = read_request(&mut socket);
             let id = request["id"].clone();
@@ -329,7 +331,9 @@ mod tests {
             // Hold the stream silent past the read deadline, then close.
             std::thread::sleep(Duration::from_millis(300));
         });
-        let error = with_test_socket(&path, || HerdrBackend.create(&spec("/work", None)).unwrap_err());
+        let error = with_test_socket(&path, || {
+            HerdrBackend.create(&spec("/work", None)).unwrap_err()
+        });
         assert!(
             error.to_string().contains("did not report the new pane")
                 || error.to_string().contains("closed the event stream"),
@@ -360,7 +364,12 @@ mod tests {
         let statuses: Vec<Status> = listed.iter().map(|session| session.status).collect();
         assert_eq!(
             statuses,
-            vec![Status::Running, Status::Waiting, Status::Idle, Status::Unknown]
+            vec![
+                Status::Running,
+                Status::Waiting,
+                Status::Idle,
+                Status::Unknown
+            ]
         );
         assert_eq!(listed[0].cwd.as_deref(), Some("/a"));
         assert_eq!(listed[0].agent.as_deref(), Some("omp"));
@@ -395,9 +404,15 @@ mod tests {
         });
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["method"], "pane.send_text");
-        assert_eq!(requests[0]["params"], json!({"pane_id": "w0:p1", "text": "ciao"}));
+        assert_eq!(
+            requests[0]["params"],
+            json!({"pane_id": "w0:p1", "text": "ciao"})
+        );
         assert_eq!(requests[1]["method"], "pane.send_keys");
-        assert_eq!(requests[1]["params"], json!({"pane_id": "w0:p1", "keys": ["Enter"]}));
+        assert_eq!(
+            requests[1]["params"],
+            json!({"pane_id": "w0:p1", "keys": ["Enter"]})
+        );
     }
 
     #[test]
