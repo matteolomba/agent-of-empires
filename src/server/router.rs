@@ -348,9 +348,18 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
                 .delete(api::delete_project)
                 .layer(read_only.clone()),
         )
-        // Regia board reads over the OpenSpec changes of the served profile.
+        // Regia board reads over the OpenSpec changes of the served profile,
+        // and the manual moves that persist over them.
         .route("/api/board", get(api::board))
         .route("/api/progetti", get(api::progetti))
+        .route(
+            "/api/regia/board/move",
+            post(api::board_move).layer(read_only.clone()),
+        )
+        .route(
+            "/api/regia/board/undo",
+            post(api::board_undo).layer(read_only.clone()),
+        )
         // Regia approval queue: read it, then approve or reject one proposal.
         .route("/api/regia/approvazioni", get(api::get_approvazioni))
         .route(

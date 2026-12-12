@@ -32,6 +32,7 @@ import type {
   SuggestionPresetEntry,
   SuggestionsSnapshot,
 } from "./types";
+import type { RegiaBoardResponse, RegiaMoveResponse, RegiaProjectsResponse, RegiaUndoResponse } from "./regiaBoard";
 import type { AcpAttachment, ConfigOptionDescriptor, PromptAttachmentInput } from "./acpTypes";
 import type { FreeTextOptions } from "./agentProfile";
 import { clearDeviceBindingSecret, getOrCreateDeviceBindingSecret } from "./deviceBinding";
@@ -4458,4 +4459,30 @@ export async function leaveSandboxLogin(lease: string): Promise<void> {
 export async function cancelSandboxLogin(loginId: string, lease?: string): Promise<void> {
   const query = lease ? `?lease=${encodeURIComponent(lease)}` : "";
   await fetchOk(`/api/sandbox/login/${encodeURIComponent(loginId)}${query}`, { method: "DELETE" });
+}
+
+// --- Regia board ---
+
+/** `GET /api/board`; `progetto` narrows the card columns on the server. */
+export function fetchRegiaBoard(progetto?: string): Promise<RegiaBoardResponse | null> {
+  const query = progetto ? `?${new URLSearchParams({ progetto })}` : "";
+  return fetchJson<RegiaBoardResponse>(`/api/board${query}`);
+}
+
+/** `GET /api/progetti`: projects with open changes. */
+export function fetchRegiaProjects(): Promise<RegiaProjectsResponse | null> {
+  return fetchJson<RegiaProjectsResponse>("/api/progetti");
+}
+
+/** `POST /api/regia/board/move`: move a card, or clear its override with an empty column. */
+export function moveRegiaCard(change: string, colonna: string, progetto?: string): Promise<RegiaMoveResponse | null> {
+  return fetchJson<RegiaMoveResponse>(
+    "/api/regia/board/move",
+    jsonInit("POST", { change, colonna, ...(progetto ? { progetto } : {}) }),
+  );
+}
+
+/** `POST /api/regia/board/undo`: undo the last move. */
+export function undoRegiaMove(): Promise<RegiaUndoResponse | null> {
+  return fetchJson<RegiaUndoResponse>("/api/regia/board/undo", jsonInit("POST", {}));
 }
