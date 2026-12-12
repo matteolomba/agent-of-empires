@@ -28,6 +28,7 @@ fallimenti d'ambiente noti:
 | `session::instance::accessors::tests::claude_hook_publisher_proof_respects_hook_disabling_argv` | dipendente dall'ordine, comparso in CI |
 | `acp::acp_client::runner::tests::prime_frontend_rereads_the_env_file_after_the_daemon` | richiede un daemon `prime-agent` non installato |
 | `session::sandbox_login::helper::tests::sandbox_login_helper_url_timeout` | sensibile ai tempi sotto carico |
+| `server::tunnel::tests::a_failed_tailscale_start_leaves_port_443_as_exposed_as_it_found_it` | rete/porte dell'ambiente del runner |
 | suite `integration` (`hidden_env_batch`, `session_id_acquisition`, `terminal_smart_rename`, `tmux_reachability`, `tmux_send_keys`) | server tmux condiviso fra test dello stesso binario: un server morto fa fallire insieme test non collegati |
 
 Un `ERROR_SHARING_VIOLATION` sul disco `ext4.vhdx` di WSL blocca l'avvio della distro fino
