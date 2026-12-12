@@ -116,7 +116,9 @@ pub fn backend_for(kind: BackendKind) -> Result<&'static dyn SessionBackend> {
         #[cfg(unix)]
         BackendKind::Herdr => Ok(&herdr_backend::HERDR_BACKEND),
         #[cfg(not(unix))]
-        BackendKind::Herdr => bail!("the herdr backend needs a Unix socket and is not available here"),
+        BackendKind::Herdr => {
+            bail!("the herdr backend needs a Unix socket and is not available here")
+        }
     }
 }
 

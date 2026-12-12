@@ -118,7 +118,11 @@ impl HerdrClient {
 
     /// One RPC. Read-only methods retry on failure; mutating ones run once.
     pub fn request(&self, method: &str, params: Value) -> Result<Value> {
-        let attempts = if is_idempotent(method) { MAX_ATTEMPTS } else { 1 };
+        let attempts = if is_idempotent(method) {
+            MAX_ATTEMPTS
+        } else {
+            1
+        };
         let mut last_error = None;
         for attempt in 0..attempts {
             match self.request_once(method, params.clone()) {
@@ -188,7 +192,9 @@ impl HerdrClient {
         }
         match (response.result, response.error) {
             (Some(result), _) => Ok(result),
-            (None, Some(error)) => Err(RpcFailure(anyhow!("herdr {method} failed: {error}")).into()),
+            (None, Some(error)) => {
+                Err(RpcFailure(anyhow!("herdr {method} failed: {error}")).into())
+            }
             (None, None) => bail!("herdr reply to {method} carries neither result nor error"),
         }
     }
@@ -224,7 +230,9 @@ impl HerdrClient {
         let mut writer = stream
             .try_clone()
             .context("cloning the herdr socket for writing")?;
-        writer.write_all(&line).context("writing the herdr subscription")?;
+        writer
+            .write_all(&line)
+            .context("writing the herdr subscription")?;
         let mut reader = BufReader::new(stream);
         let mut ack = String::new();
         match reader.read_line(&mut ack) {
@@ -268,7 +276,10 @@ impl HerdrEventStream {
     pub fn next_event(&mut self) -> Result<Option<HerdrEvent>> {
         loop {
             let mut line = String::new();
-            let read = self.reader.read_line(&mut line).context("reading a herdr event")?;
+            let read = self
+                .reader
+                .read_line(&mut line)
+                .context("reading a herdr event")?;
             if read == 0 {
                 return Ok(None);
             }
@@ -352,10 +363,16 @@ mod tests {
     fn a_request_is_one_json_line_and_its_result_is_returned() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let server = serve(listener, vec![Reply::Result(serde_json::json!({"type": "ok"}))]);
+        let server = serve(
+            listener,
+            vec![Reply::Result(serde_json::json!({"type": "ok"}))],
+        );
         let client = HerdrClient::new(path);
         let result = client
-            .request("pane.send_keys", serde_json::json!({"pane_id": "w0:p1", "keys": ["Enter"]}))
+            .request(
+                "pane.send_keys",
+                serde_json::json!({"pane_id": "w0:p1", "keys": ["Enter"]}),
+            )
             .unwrap();
         assert_eq!(result["type"], "ok");
         let requests = server.join().unwrap();
@@ -372,7 +389,10 @@ mod tests {
     fn an_rpc_error_is_returned_as_an_error() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let server = serve(listener, vec![Reply::Error("pane_not_found", "pane x not found")]);
+        let server = serve(
+            listener,
+            vec![Reply::Error("pane_not_found", "pane x not found")],
+        );
         let client = HerdrClient::new(path);
         let error = client
             .request("pane.get", serde_json::json!({"pane_id": "x"}))
@@ -393,7 +413,9 @@ mod tests {
             ],
         );
         let client = HerdrClient::new(path);
-        let result = client.request("session.snapshot", serde_json::json!({})).unwrap();
+        let result = client
+            .request("session.snapshot", serde_json::json!({}))
+            .unwrap();
         assert_eq!(result["type"], "session_snapshot");
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2);
@@ -406,7 +428,10 @@ mod tests {
         let server = serve(listener, vec![Reply::Close]);
         let client = HerdrClient::new(path);
         let error = client
-            .request("pane.send_text", serde_json::json!({"pane_id": "x", "text": "hi"}))
+            .request(
+                "pane.send_text",
+                serde_json::json!({"pane_id": "x", "text": "hi"}),
+            )
             .unwrap_err();
         assert!(error.to_string().contains("without a reply"), "{error}");
         assert_eq!(server.join().unwrap().len(), 1);
@@ -427,7 +452,9 @@ mod tests {
         });
         let client = HerdrClient::new(path).with_timeout(Duration::from_millis(50));
         let started = std::time::Instant::now();
-        let error = client.request("pane.list", serde_json::json!({})).unwrap_err();
+        let error = client
+            .request("pane.list", serde_json::json!({}))
+            .unwrap_err();
         assert!(error.to_string().contains("timed out"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
         let _ = server.join();
@@ -469,7 +496,10 @@ mod tests {
         let request = server.join().unwrap();
         let sent: Value = serde_json::from_str(&request).unwrap();
         assert_eq!(sent["method"], "events.subscribe");
-        assert_eq!(sent["params"]["subscriptions"][0]["type"], "pane.agent_status_changed");
+        assert_eq!(
+            sent["params"]["subscriptions"][0]["type"],
+            "pane.agent_status_changed"
+        );
         assert_eq!(sent["params"]["subscriptions"][0]["pane_id"], "w0:p1");
     }
 
@@ -477,7 +507,10 @@ mod tests {
     fn a_subscription_that_the_server_rejects_is_an_error() {
         let (_dir, path) = temp_socket();
         let listener = UnixListener::bind(&path).unwrap();
-        let server = serve(listener, vec![Reply::Error("invalid_request", "missing field `pane_id`")]);
+        let server = serve(
+            listener,
+            vec![Reply::Error("invalid_request", "missing field `pane_id`")],
+        );
         let client = HerdrClient::new(path);
         let error = client
             .subscribe(&[Subscription::global(

@@ -3360,10 +3360,7 @@ fn login_shell_probe_script(agents: &[&crate::agents::AgentDef<'_>]) -> String {
                 DetectionMethod::Which(binary) => match agent_binary_fallback(binary) {
                     // The installer can drop the binary in ~/.local/bin
                     // without that directory being on PATH.
-                    Some(_) => format!(
-                        "which {0} || test -x \"$HOME/.local/bin/{0}\"",
-                        binary
-                    ),
+                    Some(_) => format!("which {0} || test -x \"$HOME/.local/bin/{0}\"", binary),
                     None => format!("which {}", shell_words::quote(binary)),
                 },
                 DetectionMethod::RunWithArg(binary, arg) => {
