@@ -12,7 +12,8 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use crate::regia::setup::{
-    proponi_config, rileva, scansiona, Ambiente, ConfigProposta, Segnalazione, PORTA_PREDEFINITA,
+    migra_v1, proponi_config, rileva, scansiona, Ambiente, ConfigProposta, Segnalazione,
+    PORTA_PREDEFINITA,
 };
 
 /// Configuration file name inside a regia profile directory.
@@ -40,6 +41,12 @@ pub struct SetupArgs {
     /// Root to propose; repeatable. Defaults to the current directory
     #[arg(long = "root", value_name = "PATH")]
     root: Vec<PathBuf>,
+
+    /// Read the regia v1 configuration (port, token presence, default root)
+    /// and propose it. A token value is never read: pass it in the daemon
+    /// environment instead
+    #[arg(long)]
+    from_v1: bool,
 }
 
 /// Options of `aoe regia scan`.
@@ -135,14 +142,33 @@ pub fn run(profile: &str, command: RegiaCommand) -> Result<()> {
 }
 
 fn run_setup(percorso: &Path, args: SetupArgs) -> Result<()> {
-    let radici_candidate = if args.root.is_empty() {
+    let mut radici_candidate = if args.root.is_empty() {
         vec![std::env::current_dir().context("reading the current directory")?]
     } else {
         args.root
     };
+    let mut porta = None;
+    if args.from_v1 {
+        let home = dirs::home_dir().context("cannot find the home directory")?;
+        let v1 = migra_v1(&home.join(".config").join("systemd").join("user"), &home);
+        radici_candidate.extend(v1.radici.clone());
+        porta = v1.porta;
+        if v1.token_presente {
+            println!(
+                "note: the v1 board used a token; its value is not read - pass it in the daemon environment"
+            );
+        }
+    }
     let ambiente = rileva(&radici_candidate);
     let stdin_tty = io::stdin().is_terminal();
-    match esegui_setup(percorso, &ambiente, args.yes, stdin_tty, leggi_conferma)? {
+    match esegui_setup(
+        percorso,
+        &ambiente,
+        porta,
+        args.yes,
+        stdin_tty,
+        leggi_conferma,
+    )? {
         EsitoSetup::Scritto(percorso) => {
             println!("regia configuration written to {}", percorso.display())
         }
@@ -159,11 +185,15 @@ fn run_setup(percorso: &Path, args: SetupArgs) -> Result<()> {
 fn esegui_setup(
     percorso: &Path,
     ambiente: &Ambiente,
+    porta: Option<u16>,
     yes: bool,
     stdin_tty: bool,
     leggi_conferma: impl FnOnce() -> Result<bool>,
 ) -> Result<EsitoSetup> {
-    let proposta = proponi_config(ambiente);
+    let mut proposta = proponi_config(ambiente);
+    if let Some(porta) = porta {
+        proposta.porta = porta;
+    }
     print!("{}", proposta.render());
 
     let confermato = if yes {
@@ -294,8 +324,8 @@ mod tests {
         let percorso = percorso_in(radice.path());
         let ambiente = ambiente(&["/progetto"], Some("/usr/bin/omp"));
 
-        let esito =
-            esegui_setup(&percorso, &ambiente, false, true, || Ok(false)).expect("setup runs");
+        let esito = esegui_setup(&percorso, &ambiente, None, false, true, || Ok(false))
+            .expect("setup runs");
 
         assert_eq!(esito, EsitoSetup::Annullato);
         assert!(!radice.path().join("regia").exists());
@@ -308,7 +338,7 @@ mod tests {
         let percorso = percorso_in(radice.path());
         let ambiente = ambiente(&["/progetto"], None);
 
-        let errore = esegui_setup(&percorso, &ambiente, false, false, || {
+        let errore = esegui_setup(&percorso, &ambiente, None, false, false, || {
             panic!("confirmation must not be read without a terminal")
         })
         .expect_err("non-interactive stdin without --yes must fail");
@@ -324,7 +354,7 @@ mod tests {
         let percorso = percorso_in(radice.path());
         let ambiente = ambiente(&["/uno", "/due"], Some("/usr/bin/omp"));
 
-        let esito = esegui_setup(&percorso, &ambiente, true, false, || {
+        let esito = esegui_setup(&percorso, &ambiente, None, true, false, || {
             panic!("--yes must not ask")
         })
         .expect("setup writes");
@@ -356,6 +386,21 @@ mod tests {
             residui.is_empty(),
             "temporary file left behind: {residui:?}"
         );
+    }
+
+    #[test]
+    fn la_porta_migrata_dalla_v1_vince_sulla_predefinita() {
+        let radice = tempfile::tempdir().unwrap();
+        let percorso = percorso_in(radice.path());
+        let ambiente = ambiente(&["/progetto"], None);
+
+        let esito = esegui_setup(&percorso, &ambiente, Some(9123), true, false, || {
+            panic!("--yes must not ask")
+        })
+        .expect("setup writes");
+
+        assert_eq!(esito, EsitoSetup::Scritto(percorso.clone()));
+        assert_eq!(RegiaConfig::carica(&percorso).unwrap().porta, 9123);
     }
 
     #[test]
