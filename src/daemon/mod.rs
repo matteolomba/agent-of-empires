@@ -6,6 +6,7 @@ pub(crate) mod host_transport;
 pub(crate) mod lifecycle;
 pub mod live;
 pub mod regia_tick;
+pub mod regia_timers;
 mod runtime;
 mod runtime_connection;
 pub(crate) mod websocket;
