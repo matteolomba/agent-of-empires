@@ -20,6 +20,7 @@ pub(crate) mod plugin_settings;
 pub mod plugins;
 mod projects;
 mod queue;
+mod regia;
 mod sandbox_image;
 mod sandbox_login;
 pub(crate) mod sessions;
@@ -47,6 +48,7 @@ pub(crate) use acp::{
 };
 
 pub use queue::{queue_clear, queue_edit, queue_enqueue, queue_list, queue_remove};
+pub use regia::{approva, get_approvazioni, rifiuta};
 
 pub use board::{board, progetti};
 pub use client_log::post_client_log;
