@@ -351,6 +351,10 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
         // Regia board reads over the OpenSpec changes of the served profile.
         .route("/api/board", get(api::board))
         .route("/api/progetti", get(api::progetti))
+        // Regia approval queue: read it, then approve or reject one proposal.
+        .route("/api/regia/approvazioni", get(api::get_approvazioni))
+        .route("/api/regia/approva", post(api::approva))
+        .route("/api/regia/rifiuta", post(api::rifiuta))
         .route("/api/docker/status", get(api::docker_status))
         .route("/api/sandbox/image-status", get(api::sandbox_image_status))
         .route(
