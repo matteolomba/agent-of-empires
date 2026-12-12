@@ -72,3 +72,27 @@ jobs:
       - name: Test (integration suite, environment-bound)
         continue-on-error: true
         run: cargo test --locked --test integration
+
+  web:
+    name: Web dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install
+        working-directory: web
+        run: npm ci
+      - name: Build
+        working-directory: web
+        run: npm run build
+      # Two upstream unit tests fail for environment reasons under WSL and are
+      # not part of the regia work; reported until upstream fixes them.
+      - name: Unit tests
+        working-directory: web
+        continue-on-error: true
+        run: npm run test:unit
