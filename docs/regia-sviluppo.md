@@ -52,6 +52,15 @@ valori: durata 1083 minuti, 351403814 tokeni (`totalTokens` sommati, semantica v
 Il confronto è stato eseguito in locale (Python su Windows, binario Rust di scratch su Windows);
 il file non è stato copiato né versionato.
 
+## Cutover provato sotto systemd reale (WSL, 2026-12-12)
+
+Con unit utente stub `regia-*` abilitate in WSL Ubuntu e un `supervisore.json` di fixture:
+`aoe regia cutover --yes` migra lo stato in `approvazioni.json` (1 proposta importata) e
+disabilita tutte e cinque le unit (`is-enabled` → `disabled`). `aoe regia cutover --rollback
+--yes` le riabilita tutte (`enabled`); l'unico passo fallito è `stop aoe.service`, assente
+nell'ambiente di prova e riportato come tale senza abortire gli altri passi. Resta la checklist
+di parità 24h (task 9.2) sulla macchina con la regia v1 vera.
+
 ## herdr
 
 herdr vive solo sulla macchina Linux con socket Unix (`~/.config/herdr/herdr.sock`). Il
