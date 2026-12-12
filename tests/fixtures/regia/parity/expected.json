@@ -1,4 +1,13 @@
 {
+ "azioni": [],
+ "coda": [],
+ "ferma_segnalata": {
+  "s-blocked": false,
+  "s-done": false,
+  "s-idle": false
+ },
+ "ferme": [],
+ "inviate": [],
  "proposte": [
   {
    "change": "change-uno",
@@ -10,5 +19,8 @@
    "sessione": "s-idle",
    "titolo": "Seconda fetta"
   }
- ]
+ ],
+ "scadute": [],
+ "segnalazioni": [],
+ "transizioni": []
 }
