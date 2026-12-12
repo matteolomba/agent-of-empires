@@ -44,6 +44,37 @@ fn write_launch_script(path: &std::path::Path, script: &str) -> Result<()> {
     Ok(())
 }
 
+/// Waits until herdr reports the pane's agent settled (idle, working or
+/// waiting) before typing into it. A freshly created pane is still running
+/// the launch script and starting the agent: text typed in that window goes
+/// to the shell's stdin buffer and is discarded when the agent takes over
+/// the terminal, losing the prompt (observed live on CT100 with the regia
+/// dispatch launcher). During startup herdr reports no agent at all for a
+/// few seconds, so "no agent yet" must not end the wait either. A pane that
+/// vanished or a listing failure stops the wait so the send itself reports
+/// the real error; after the cap the send proceeds anyway (a plain shell
+/// pane never settles, and typing into it beats dropping the text).
+fn attendi_pane_pronto(backend: &HerdrBackend, handle: &SessionHandle) {
+    use crate::session::Status;
+    for _ in 0..80 {
+        match backend.list() {
+            Ok(sessions) => {
+                let Some(pane) = sessions.iter().find(|pane| &pane.handle == handle) else {
+                    return;
+                };
+                if matches!(
+                    pane.status,
+                    Status::Idle | Status::Running | Status::Waiting
+                ) {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 pub struct HerdrBackend;
 
 fn status_from_agent(agent_status: Option<AgentStatus>) -> Status {
@@ -57,6 +88,31 @@ fn status_from_agent(agent_status: Option<AgentStatus>) -> Status {
 }
 
 impl HerdrBackend {
+    /// Types text plus Enter immediately, without the readiness wait. Only
+    /// for the launch line itself: waiting for the agent to settle before
+    /// typing the command that starts it would deadlock up to the cap.
+    fn send_keys_now(
+        &self,
+        handle: &SessionHandle,
+        text: &str,
+        enter_delay: Duration,
+    ) -> Result<()> {
+        ensure_owned(BackendKind::Herdr, handle)?;
+        let client = Self::client()?;
+        client.request(
+            "pane.send_text",
+            json!({ "pane_id": handle.name, "text": text }),
+        )?;
+        if !enter_delay.is_zero() {
+            std::thread::sleep(enter_delay);
+        }
+        client.request(
+            "pane.send_keys",
+            json!({ "pane_id": handle.name, "keys": ["Enter"] }),
+        )?;
+        Ok(())
+    }
+
     /// Focus a pane in the operator's herdr screen (`pane.focus`), the action
     /// [`AttachTarget::HerdrPane`] names. One call moves pane, tab and
     /// workspace, so no separate focus request is needed.
@@ -129,7 +185,7 @@ impl SessionBackend for HerdrBackend {
                 crate::session::environment::user_posix_shell(),
                 shell_words::quote(&script_path.to_string_lossy())
             );
-            self.send_keys(&handle, &line, Duration::ZERO)
+            self.send_keys_now(&handle, &line, Duration::ZERO)
                 .context("typing the launch command into the new herdr pane")?;
         }
         Ok(handle)
@@ -154,19 +210,8 @@ impl SessionBackend for HerdrBackend {
 
     fn send_keys(&self, handle: &SessionHandle, text: &str, enter_delay: Duration) -> Result<()> {
         ensure_owned(BackendKind::Herdr, handle)?;
-        let client = Self::client()?;
-        client.request(
-            "pane.send_text",
-            json!({ "pane_id": handle.name, "text": text }),
-        )?;
-        if !enter_delay.is_zero() {
-            std::thread::sleep(enter_delay);
-        }
-        client.request(
-            "pane.send_keys",
-            json!({ "pane_id": handle.name, "keys": ["Enter"] }),
-        )?;
-        Ok(())
+        attendi_pane_pronto(self, handle);
+        self.send_keys_now(handle, text, enter_delay)
     }
 
     fn kill(&self, handle: &SessionHandle) -> Result<()> {
@@ -342,6 +387,17 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            reply(
+                &mut socket,
+                &request,
+                json!({"type": "session_snapshot", "snapshot": {"panes": [{
+                    "pane_id": "w0:p1", "cwd": "/work", "agent": "omp",
+                    "agent_status": "idle"
+                }]}}),
+            );
+            requests.push(request);
             for _ in 0..2 {
                 let (mut socket, _) = listener.accept().unwrap();
                 let request = read_request(&mut socket);
@@ -363,15 +419,71 @@ mod tests {
                 .unwrap()
         });
         let requests = server.join().unwrap();
-        assert_eq!(requests[0]["method"], "pane.send_text");
-        assert_eq!(
-            requests[0]["params"],
-            json!({"pane_id": "w0:p1", "text": "ciao"})
-        );
-        assert_eq!(requests[1]["method"], "pane.send_keys");
+        assert_eq!(requests[0]["method"], "session.snapshot");
+        assert_eq!(requests[1]["method"], "pane.send_text");
         assert_eq!(
             requests[1]["params"],
+            json!({"pane_id": "w0:p1", "text": "ciao"})
+        );
+        assert_eq!(requests[2]["method"], "pane.send_keys");
+        assert_eq!(
+            requests[2]["params"],
             json!({"pane_id": "w0:p1", "keys": ["Enter"]})
+        );
+    }
+
+    #[test]
+    fn send_keys_waits_for_the_agent_to_settle() {
+        let (_dir, path) = temp_socket();
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for status in ["unknown", "idle"] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_request(&mut socket);
+                reply(
+                    &mut socket,
+                    &request,
+                    json!({"type": "session_snapshot", "snapshot": {"panes": [{
+                        "pane_id": "w0:p1", "cwd": "/work", "agent": "omp",
+                        "agent_status": status
+                    }]}}),
+                );
+                requests.push(request);
+            }
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_request(&mut socket);
+                reply(&mut socket, &request, json!({"type": "ok"}));
+                requests.push(request);
+            }
+            requests
+        });
+        with_test_socket(&path, || {
+            HerdrBackend
+                .send_keys(
+                    &SessionHandle {
+                        backend: BackendKind::Herdr,
+                        name: "w0:p1".into(),
+                    },
+                    "ciao",
+                    Duration::ZERO,
+                )
+                .unwrap()
+        });
+        let requests = server.join().unwrap();
+        let methods: Vec<&str> = requests
+            .iter()
+            .map(|request| request["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            vec![
+                "session.snapshot",
+                "session.snapshot",
+                "pane.send_text",
+                "pane.send_keys"
+            ]
         );
     }
 
