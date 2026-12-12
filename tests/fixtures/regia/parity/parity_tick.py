@@ -109,6 +109,17 @@ def main() -> int:
         stato = dict(inp["stato"])
         stato.setdefault("storia", [])
         state_path.write_text(json.dumps(stato, ensure_ascii=False), encoding="utf-8")
+        # Optional fixture field `dispatch_log`: prior v1 dispatch records
+        # (one JSON object per line) seeded into REGIA_HOME so the v1
+        # `in_flight` set sees them, exactly as a previous tick's `hc send`
+        # left them. Absent/empty = no prior dispatch.
+        dispatch_log = inp.get("dispatch_log") or []
+        if dispatch_log:
+            lines = "".join(
+                json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n"
+                for rec in dispatch_log
+            )
+            (tmp / "dispatch.log.jsonl").write_text(lines, encoding="utf-8")
         result = sup.tick_loop(
             runner=runner,
             registro=inp["registro"],
