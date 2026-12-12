@@ -1336,4 +1336,206 @@ mod tests {
         assert!(esito.coda.is_empty());
         assert_eq!(esito.proposte, expected.proposte);
     }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct AzioneNorm {
+        voce: String,
+        sessione: String,
+        progetto: String,
+        change: String,
+        fetta: String,
+        esito: String,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct CodaNorm {
+        id: String,
+        stato: String,
+        tentativi: u32,
+        ultimo_esito: String,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct SegnalazioneNorm {
+        sessione: String,
+        cwd: String,
+        messaggio: String,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    struct TransizioneNorm {
+        sessione: String,
+        da: String,
+        a: String,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct ExpectedNorm {
+        proposte: Vec<Proposta>,
+        scadute: Vec<String>,
+        inviate: Vec<String>,
+        azioni: Vec<AzioneNorm>,
+        coda: Vec<CodaNorm>,
+        segnalazioni: Vec<SegnalazioneNorm>,
+        ferme: Vec<String>,
+        ferma_segnalata: BTreeMap<String, bool>,
+        transizioni: Vec<TransizioneNorm>,
+    }
+
+    #[derive(Deserialize)]
+    struct InputFixture {
+        ora: Istante,
+        completo: bool,
+        registro: Registry,
+        sessioni: Vec<Sessione>,
+        stato: StatoTick,
+    }
+
+    /// Runs the Rust tick on a parity fixture with a succeeding fake sender
+    /// (the mirror of the Python harness fake runner) and compares every
+    /// normalized field of `expected-*.json` against the v1 output.
+    /// Known non-covered divergence: Python `tick_loop` always dispatches on
+    /// a free session, so live-dispatch parity (`in_flight`/azioni on a
+    /// non-expired entry) is not exercised by these fixtures — both scenarios
+    /// expire or have no queue entry, hence `azioni` must stay empty in both.
+    fn run_parity_fixture(suffisso: &str) -> (EsitoTick, InputFixture) {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/regia/parity");
+        let input: InputFixture = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(format!("input-{suffisso}.json")))
+                .expect("parity input fixture"),
+        )
+        .expect("parity input fixture parses");
+        let expected: ExpectedNorm = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(format!("expected-{suffisso}.json")))
+                .expect("parity expected fixture"),
+        )
+        .expect("parity expected fixture parses");
+        let tick_input = InputTick {
+            registro: &input.registro,
+            sessioni: &input.sessioni,
+            stato: &input.stato,
+            ora: input.ora,
+            completo: input.completo,
+        };
+        let mut stub = StubInvio::new(EsitoInvio::Inviato);
+        let esito = tick(&tick_input, Some(&mut stub as &mut dyn Invio));
+
+        assert_eq!(esito.proposte, expected.proposte, "proposte");
+        let mut scadute = esito.scadute.clone();
+        scadute.sort();
+        assert_eq!(scadute, expected.scadute, "scadute");
+        let mut inviate = esito.inviate.clone();
+        inviate.sort();
+        assert_eq!(inviate, expected.inviate, "inviate");
+
+        let azioni: Vec<AzioneNorm> = esito
+            .azioni
+            .iter()
+            .map(|a| AzioneNorm {
+                voce: a.voce.clone(),
+                sessione: a.sessione.clone(),
+                progetto: a.progetto.clone(),
+                change: a.change.clone(),
+                fetta: a.fetta.clone(),
+                esito: a.esito.as_str().to_string(),
+            })
+            .collect();
+        assert_eq!(azioni, expected.azioni, "azioni");
+        let inviate_stub: Vec<String> = azioni.iter().map(|a| a.voce.clone()).collect();
+        assert_eq!(stub.voci, inviate_stub, "voci inviate dal fake");
+
+        let mut coda: Vec<CodaNorm> = esito
+            .coda
+            .iter()
+            .map(|v| CodaNorm {
+                id: v.id.clone(),
+                stato: v.stato.as_str().to_string(),
+                tentativi: v.tentativi,
+                ultimo_esito: v.ultimo_esito.clone(),
+            })
+            .collect();
+        coda.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(coda, expected.coda, "coda risultante");
+
+        let segnalazioni: Vec<SegnalazioneNorm> = esito
+            .segnalazioni
+            .iter()
+            .map(|s| SegnalazioneNorm {
+                sessione: s.sessione.clone(),
+                cwd: s.cwd.clone(),
+                messaggio: s.messaggio.clone(),
+            })
+            .collect();
+        assert_eq!(segnalazioni, expected.segnalazioni, "segnalazioni");
+
+        let mut ferme: Vec<String> = esito
+            .segnalazioni
+            .iter()
+            .map(|s| s.sessione.clone())
+            .collect();
+        ferme.sort();
+        assert_eq!(ferme, expected.ferme, "ferme");
+
+        let ferma_segnalata: BTreeMap<String, bool> = esito
+            .sessioni
+            .iter()
+            .map(|(id, info)| (id.clone(), info.ferma_segnalata))
+            .collect();
+        assert_eq!(ferma_segnalata, expected.ferma_segnalata, "ferma_segnalata");
+
+        let mut transizioni: Vec<TransizioneNorm> = esito
+            .transizioni
+            .iter()
+            .map(|t| TransizioneNorm {
+                sessione: t.sessione.clone(),
+                da: t.da.map(|d| d.as_str().to_string()).unwrap_or_default(),
+                a: t.a.as_str().to_string(),
+            })
+            .collect();
+        transizioni.sort_by(|a, b| a.sessione.cmp(&b.sessione));
+        assert_eq!(transizioni, expected.transizioni, "transizioni");
+        (esito, input)
+    }
+
+    /// Multi-state parity (task 7.1): an approved entry older than 30 minutes
+    /// expires (`scaduta`) on a free idle session, with no dispatch.
+    #[test]
+    fn parity_scadenza_matches_v1_python_fixture() {
+        let (esito, _input) = run_parity_fixture("scadenza");
+        assert_eq!(esito.scadute, vec!["s-idle|change-uno|1.2".to_string()]);
+        assert!(esito.azioni.is_empty());
+        assert_eq!(esito.coda[0].stato, StatoVoceCoda::Scaduta);
+        assert_eq!(esito.coda[0].tentativi, 0);
+    }
+
+    /// Multi-state parity (task 7.1): an idle session on an open change for
+    /// over 2h is reported exactly once. Covered three ways: the `ferma`
+    /// fixture (ferma_segnalata=false -> one segnalazione), a second Rust
+    /// pass fed with the resulting remembered state (no new segnalazione),
+    /// and the `ferma-segnalata` fixture (already true -> none).
+    #[test]
+    fn parity_ferma_matches_v1_python_fixture() {
+        let (esito, input) = run_parity_fixture("ferma");
+        assert_eq!(esito.segnalazioni.len(), 1);
+        assert!(esito.sessioni["s-idle"].ferma_segnalata);
+
+        let stato_dopo = stato_da(&esito);
+        let secondo = tick(
+            &InputTick {
+                registro: &input.registro,
+                sessioni: &input.sessioni,
+                stato: &stato_dopo,
+                ora: input.ora,
+                completo: input.completo,
+            },
+            None,
+        );
+        assert!(secondo.segnalazioni.is_empty());
+        assert!(secondo.sessioni["s-idle"].ferma_segnalata);
+
+        let (gia, _input2) = run_parity_fixture("ferma-segnalata");
+        assert!(gia.segnalazioni.is_empty());
+        assert!(gia.sessioni["s-idle"].ferma_segnalata);
+    }
 }
