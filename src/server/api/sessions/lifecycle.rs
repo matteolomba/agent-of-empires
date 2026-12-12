@@ -4153,7 +4153,11 @@ async fn prepare_agent_session_inner(
                         !row.is_structured(),
                         "Structured sessions have no agent pane"
                     );
-                    if super::ensure::ready_agent_session(row)?.is_some() {
+                    // A herdr row has no tmux pane to probe; its live herdr
+                    // pane is the running agent, so Ensure must not relaunch.
+                    if super::ensure::ready_agent_session(row)?.is_some()
+                        || row.herdr_pane_is_live()?
+                    {
                         return Ok(None);
                     }
                 } else if row.status != Status::Stopped {

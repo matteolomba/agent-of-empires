@@ -1078,7 +1078,8 @@ async fn stop_session(profile: &str, args: SessionIdArgs) -> Result<()> {
     let session_id = inst.id.clone();
     let title = inst.title.clone();
     let tmux_session = crate::tmux::Session::new(&inst.id, &inst.title)?;
-    let was_running = tmux_session.exists();
+    // A herdr row has no tmux session; its live herdr pane is what runs.
+    let was_running = tmux_session.exists() || inst.herdr_pane_is_live()?;
     let had_container = inst.is_sandboxed()
         && match crate::containers::DockerContainer::from_session_id(&inst.id).probe_running() {
             crate::containers::Probe::Running | crate::containers::Probe::Unknown(_) => true,

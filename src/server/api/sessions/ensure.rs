@@ -288,7 +288,7 @@ pub(super) async fn agent_target_response(
     if instance.is_structured() {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    if outcome.is_some() {
+    if outcome.is_some() && instance.herdr_handle().is_none() {
         instance = match tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let session = instance.tmux_session()?;
             instance.wait_for_pane_ready(&session);
@@ -321,12 +321,21 @@ pub(super) async fn agent_target_response(
         );
         anyhow::ensure!(!instance.is_structured(), AgentTargetUnavailable);
         native.configuration(Some(&instance.source_profile))?;
-        let name = ready_agent_session(&instance)?.ok_or(AgentTargetUnavailable)?;
+        let (name, osservazione) = match instance.herdr_handle() {
+            Some(handle) => {
+                anyhow::ensure!(instance.herdr_pane_is_live()?, AgentTargetUnavailable);
+                (handle.name.clone(), None)
+            }
+            None => {
+                let name = ready_agent_session(&instance)?.ok_or(AgentTargetUnavailable)?;
+                (name.clone(), Some(name))
+            }
+        };
         native.adopt_agent_observation(
             &instance,
             crate::session::PaneObservation {
                 state: crate::session::PanePresence::Alive,
-                tmux_session: Some(name.clone()),
+                tmux_session: osservazione,
                 legacy_tool: None,
             },
         )?;
