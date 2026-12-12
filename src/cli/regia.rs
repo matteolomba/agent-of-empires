@@ -11,6 +11,11 @@ use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
+use crate::regia::approvals::APPROVAZIONI_FILE;
+use crate::regia::cutover::{
+    esegui, pianifica, supervisore_v1_predefinito, Comandi, Direzione, Esito, Piano, Rapporto,
+    Systemctl,
+};
 use crate::regia::setup::{
     migra_v1, proponi_config, rileva, scansiona, Ambiente, ConfigProposta, Segnalazione,
     PORTA_PREDEFINITA,
@@ -29,6 +34,9 @@ pub enum RegiaCommand {
     /// Scan configuration files for secret-like key names (values are never
     /// printed)
     Scan(ScanArgs),
+
+    /// Import the regia v1 state and stop its units, or roll back to them
+    Cutover(CutoverArgs),
 }
 
 /// Options of `aoe regia setup`.
@@ -55,6 +63,18 @@ pub struct ScanArgs {
     /// Root to scan; repeatable. Defaults to the roots in the regia configuration
     #[arg(long = "root", value_name = "PATH")]
     root: Vec<PathBuf>,
+}
+
+/// Options of `aoe regia cutover`.
+#[derive(Args)]
+pub struct CutoverArgs {
+    /// Stop the v2 daemon and bring the regia v1 units back
+    #[arg(long)]
+    rollback: bool,
+
+    /// Apply the plan without asking for confirmation
+    #[arg(long)]
+    yes: bool,
 }
 
 /// Persisted regia configuration.
@@ -138,6 +158,7 @@ pub fn run(profile: &str, command: RegiaCommand) -> Result<()> {
     match command {
         RegiaCommand::Setup(args) => run_setup(&percorso, args),
         RegiaCommand::Scan(args) => run_scan(&percorso, args),
+        RegiaCommand::Cutover(args) => run_cutover(&percorso, args),
     }
 }
 
@@ -212,9 +233,14 @@ fn esegui_setup(
     Ok(EsitoSetup::Scritto(percorso.to_path_buf()))
 }
 
-/// Ask for confirmation on an interactive stdin.
+/// Ask for confirmation of a setup write.
 fn leggi_conferma() -> Result<bool> {
-    print!("Write this configuration? [y/N] ");
+    chiedi_conferma("Write this configuration?")
+}
+
+/// Ask a yes/no question on an interactive stdin.
+fn chiedi_conferma(domanda: &str) -> Result<bool> {
+    print!("{domanda} [y/N] ");
     io::stdout().flush()?;
     let mut risposta = String::new();
     io::stdin().lock().read_line(&mut risposta)?;
@@ -259,6 +285,87 @@ fn scrivi_config_atomica(percorso: &Path, config: &RegiaConfig) -> Result<()> {
     esito
 }
 
+/// Import (or roll back) the regia v1 automation and report every step.
+///
+/// Cutover imports the v1 supervisor state into this profile's
+/// `approvazioni.json` and disables the v1 units; the v2 daemon keeps running.
+/// Rollback stops the v2 daemon (the only way to stop its loops) and enables
+/// the v1 units again.
+fn run_cutover(percorso_config: &Path, args: CutoverArgs) -> Result<()> {
+    let direzione = if args.rollback {
+        Direzione::Rollback
+    } else {
+        Direzione::Cutover
+    };
+    let piano = match direzione {
+        Direzione::Cutover => pianifica(direzione).con_migrazione(
+            supervisore_v1_predefinito(),
+            percorso_config.with_file_name(APPROVAZIONI_FILE),
+        ),
+        Direzione::Rollback => pianifica(direzione),
+    };
+    let stdin_tty = io::stdin().is_terminal();
+    let mut comandi = Systemctl;
+    let rapporto = esegui_cutover(&piano, args.yes, stdin_tty, &mut comandi, || {
+        chiedi_conferma("Apply this plan?")
+    })?;
+    stampa_rapporto(&rapporto)
+}
+
+/// Print, confirm and run a plan; a non-interactive stdin needs `--yes`.
+///
+/// The guard runs before any action: without a terminal and without `--yes`
+/// this returns an error and the runner sees no command.
+fn esegui_cutover(
+    piano: &Piano,
+    yes: bool,
+    stdin_tty: bool,
+    comandi: &mut dyn Comandi,
+    conferma: impl FnOnce() -> Result<bool>,
+) -> Result<Rapporto> {
+    if !yes && !stdin_tty {
+        bail!("standard input is not a terminal: rerun with --yes to apply the plan");
+    }
+    let mut errore_conferma = None;
+    let rapporto = esegui(piano, comandi, |_| {
+        if yes {
+            return true;
+        }
+        match conferma() {
+            Ok(confermato) => confermato,
+            Err(errore) => {
+                errore_conferma = Some(errore);
+                false
+            }
+        }
+    })?;
+    if let Some(errore) = errore_conferma {
+        return Err(errore);
+    }
+    Ok(rapporto)
+}
+
+/// Print the step report and turn failures into an error.
+fn stampa_rapporto(rapporto: &Rapporto) -> Result<()> {
+    if rapporto.annullato {
+        println!("cancelled: nothing was done");
+        return Ok(());
+    }
+    for passo in &rapporto.passi {
+        match &passo.esito {
+            Esito::Ok(dettaglio) => println!("ok   {}\t{dettaglio}", passo.passo),
+            Esito::Errore(errore) => println!("FAIL {}\t{errore}", passo.passo),
+        }
+    }
+    let falliti = rapporto.falliti();
+    if falliti == 0 {
+        println!("done: {} step(s) succeeded", rapporto.passi.len());
+        Ok(())
+    } else {
+        bail!("{falliti} of {} step(s) failed", rapporto.passi.len())
+    }
+}
+
 fn run_scan(percorso: &Path, args: ScanArgs) -> Result<()> {
     let radici = if args.root.is_empty() {
         if !percorso.exists() {
@@ -297,6 +404,7 @@ fn render_tabella(segnalazioni: &[Segnalazione]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::regia::cutover::{UNIT_DAEMON, UNIT_V1};
 
     fn ambiente(radici: &[&str], omp: Option<&str>) -> Ambiente {
         Ambiente {
@@ -431,5 +539,113 @@ mod tests {
             render_tabella(&scansiona(&[radice.path().to_path_buf()])),
             "PERCORSO\tCHIAVE\tTIPO\n"
         );
+    }
+
+    /// Runner that records every argv.
+    #[derive(Default)]
+    struct Finto {
+        comandi: Vec<Vec<String>>,
+    }
+
+    impl Comandi for Finto {
+        fn esegui(&mut self, cmd: &[&str]) -> Result<String> {
+            self.comandi
+                .push(cmd.iter().map(|voce| (*voce).to_string()).collect());
+            Ok("ok".to_string())
+        }
+    }
+
+    fn piano_cutover(radice: &Path, percorso: &Path) -> Piano {
+        pianifica(Direzione::Cutover).con_migrazione(
+            radice.join("supervisore.json"),
+            percorso.with_file_name(APPROVAZIONI_FILE),
+        )
+    }
+
+    #[test]
+    fn cutover_non_interattivo_senza_yes_non_agisce() {
+        let radice = tempfile::tempdir().unwrap();
+        let percorso = percorso_in(radice.path());
+        let piano = piano_cutover(radice.path(), &percorso);
+        let mut finto = Finto::default();
+
+        let errore = esegui_cutover(&piano, false, false, &mut finto, || {
+            panic!("confirmation must not be read without a terminal")
+        })
+        .expect_err("non-interactive stdin without --yes must fail");
+
+        assert!(errore.to_string().contains("--yes"), "{errore}");
+        assert!(finto.comandi.is_empty());
+        assert!(!percorso.with_file_name(APPROVAZIONI_FILE).exists());
+    }
+
+    #[test]
+    fn cutover_con_yes_migra_nello_stato_del_profilo() {
+        let radice = tempfile::tempdir().unwrap();
+        let percorso = percorso_in(radice.path());
+        let sorgente = radice.path().join("supervisore.json");
+        fs::write(
+            &sorgente,
+            r#"{"storia":[{"quando":"2026-01-01T00:00:00+00:00","evento":"approvazione","sessione":"s1","progetto":"p","change":"c","fetta":"1","esito":"approvata"}]}"#,
+        )
+        .unwrap();
+        let piano = piano_cutover(radice.path(), &percorso);
+        let mut finto = Finto::default();
+
+        let rapporto = esegui_cutover(&piano, true, false, &mut finto, || {
+            panic!("--yes must not ask")
+        })
+        .expect("cutover runs");
+
+        assert!(rapporto.riuscito(), "{rapporto:?}");
+        assert_eq!(finto.comandi.len(), UNIT_V1.len());
+        assert!(percorso.with_file_name(APPROVAZIONI_FILE).exists());
+    }
+
+    #[test]
+    fn conferma_interattiva_rifiutata_non_agisce() {
+        let piano = pianifica(Direzione::Rollback);
+        let mut finto = Finto::default();
+
+        let rapporto = esegui_cutover(&piano, false, true, &mut finto, || Ok(false))
+            .expect("a refusal is not an error");
+
+        assert!(rapporto.annullato);
+        assert!(finto.comandi.is_empty());
+    }
+
+    #[test]
+    fn rollback_con_yes_ferma_il_daemon_e_riaccende_v1() {
+        let piano = pianifica(Direzione::Rollback);
+        let mut finto = Finto::default();
+
+        let rapporto = esegui_cutover(&piano, true, false, &mut finto, || {
+            panic!("--yes must not ask")
+        })
+        .expect("rollback runs");
+
+        assert!(rapporto.riuscito(), "{rapporto:?}");
+        assert_eq!(
+            finto.comandi[0],
+            ["systemctl", "--user", "stop", UNIT_DAEMON]
+                .map(str::to_string)
+                .to_vec()
+        );
+        assert_eq!(finto.comandi.len(), UNIT_V1.len() + 1);
+    }
+
+    #[test]
+    fn rapporto_con_fallimenti_diventa_errore() {
+        let rapporto = Rapporto {
+            passi: vec![crate::regia::cutover::EsitoPasso {
+                passo: "systemctl --user disable --now regia-web.service".to_string(),
+                esito: Esito::Errore("unavailable".to_string()),
+            }],
+            annullato: false,
+        };
+
+        let errore = stampa_rapporto(&rapporto).expect_err("a failed step is an error");
+
+        assert!(errore.to_string().contains("1 of 1"), "{errore}");
     }
 }
