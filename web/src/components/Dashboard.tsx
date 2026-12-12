@@ -33,6 +33,8 @@ interface Props {
   onViewAllSuggestions?: () => void;
   /** Opens Settings > Plugins > Marketplace filtered to Suggestions; the first-run hint shows only when set. */
   onOpenSuggestionsMarketplace?: () => void;
+  /** Opens the regia board; the link is hidden when unset. */
+  onOpenBoard?: () => void;
 }
 
 export function Dashboard({
@@ -48,6 +50,7 @@ export function Dashboard({
   canManageSuggestions = true,
   onViewAllSuggestions,
   onOpenSuggestionsMarketplace,
+  onOpenBoard,
 }: Props) {
   // Bumped when the setup sheet finishes so the Suggested section refetches.
   const [suggestionsEpoch, setSuggestionsEpoch] = useState(0);
@@ -217,6 +220,16 @@ export function Dashboard({
       {/* Plugin-contributed dashboard cards (#2366). Renders nothing (and adds
           no spacing) until a plugin pushes a card. */}
       <PluginCards />
+
+      {onOpenBoard && (
+        <button
+          type="button"
+          onClick={onOpenBoard}
+          className="mt-4 cursor-pointer text-meta text-text-dim underline underline-offset-2 hover:text-text-secondary"
+        >
+          Regia board
+        </button>
+      )}
 
       {/* Keyboard hint (desktop only); the empty state carries its own. */}
       {!readOnly && sessionsLoaded && stats.total > 0 && (

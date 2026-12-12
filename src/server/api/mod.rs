@@ -50,7 +50,7 @@ pub(crate) use acp::{
 pub use queue::{queue_clear, queue_edit, queue_enqueue, queue_list, queue_remove};
 pub use regia::{approva, get_approvazioni, rifiuta};
 
-pub use board::{board, progetti};
+pub use board::{board, board_move, board_undo, progetti};
 pub use client_log::post_client_log;
 pub use git::{is_git_repo, list_branches, list_worktrees};
 pub use groups::{collapse_group, create_group, delete_group, move_group, reorder};
@@ -550,6 +550,11 @@ mod tests {
             "regia.rs",
             include_str!("regia.rs"),
             &["approva", "rifiuta"],
+        ),
+        (
+            "board.rs",
+            include_str!("board.rs"),
+            &["board_move", "board_undo"],
         ),
         (
             "sessions/delete.rs",
