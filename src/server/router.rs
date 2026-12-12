@@ -360,6 +360,8 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
             "/api/regia/board/undo",
             post(api::board_undo).layer(read_only.clone()),
         )
+        // Regia configuration scan: paths and key names, never values.
+        .route("/api/regia/scan", get(api::regia_scan))
         // Regia approval queue: read it, then approve or reject one proposal.
         .route("/api/regia/approvazioni", get(api::get_approvazioni))
         .route(

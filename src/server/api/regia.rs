@@ -11,15 +11,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{api_error, AppState};
+use crate::cli::regia::{RegiaConfig, CONFIG_FILE};
 use crate::regia::approvals::{ApprovalQueue, APPROVAZIONI_FILE};
+use crate::regia::setup::{scansiona, Segnalazione, TipoProblema};
 
 /// Body of `POST /api/regia/approva`.
 #[derive(Debug, Deserialize)]
@@ -158,6 +160,127 @@ pub async fn rifiuta(
     }
 }
 
+/// Query of `GET /api/regia/scan`: the `root` parameter may be repeated.
+#[derive(Debug, Default, Deserialize)]
+pub struct ScanQuery {
+    /// Roots to scan; when empty the regia configuration's roots are used.
+    #[serde(default)]
+    pub root: Vec<PathBuf>,
+}
+
+/// One finding of the scan: path, key name and problem type.
+///
+/// There is deliberately no field for the value: the JSON cannot leak it.
+#[derive(Debug, Serialize)]
+pub struct ScanSegnalazione {
+    /// File that contains the suspicious key.
+    pub percorso: String,
+    /// Name of the key, never its value.
+    pub chiave: String,
+    /// Stable token of the problem type.
+    pub tipo_problema: &'static str,
+}
+
+impl From<Segnalazione> for ScanSegnalazione {
+    fn from(segnalazione: Segnalazione) -> Self {
+        Self {
+            percorso: segnalazione.percorso.to_string_lossy().into_owned(),
+            chiave: segnalazione.chiave,
+            tipo_problema: tipo_problema_chiave(segnalazione.tipo_problema),
+        }
+    }
+}
+
+/// Stable machine token of a problem type, mirrored by the web client.
+fn tipo_problema_chiave(tipo: TipoProblema) -> &'static str {
+    match tipo {
+        TipoProblema::SegretoSospetto => "segreto_sospetto",
+    }
+}
+
+/// `GET /api/regia/scan` answer.
+#[derive(Debug, Serialize)]
+pub struct ScanResponse {
+    /// Findings, sorted by path, key and type.
+    pub segnalazioni: Vec<ScanSegnalazione>,
+    /// Why the list is empty, when it is not simply "nothing found".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub messaggio: Option<String>,
+}
+
+/// Where the served profile keeps its regia configuration.
+fn config_path(profile: &str) -> anyhow::Result<PathBuf> {
+    Ok(crate::session::get_app_dir()?
+        .join("regia")
+        .join(profile)
+        .join(CONFIG_FILE))
+}
+
+/// Roots to scan: explicit query roots win, otherwise the configuration's.
+///
+/// A missing or empty configuration is not an error: the list stays empty and
+/// a message explains what to do. Only the roots are read out of the file.
+fn risolvi_radici(
+    radici_query: Vec<PathBuf>,
+    percorso_config: &Path,
+) -> anyhow::Result<(Vec<PathBuf>, Option<String>)> {
+    if !radici_query.is_empty() {
+        return Ok((radici_query, None));
+    }
+    if !percorso_config.exists() {
+        return Ok((
+            Vec::new(),
+            Some(format!(
+                "No regia configuration at {}: run `aoe regia setup` or pass ?root=",
+                percorso_config.display()
+            )),
+        ));
+    }
+    let testo = std::fs::read_to_string(percorso_config)?;
+    let config: RegiaConfig = serde_json::from_str(&testo)?;
+    let messaggio = config.radici.is_empty().then(|| {
+        "The regia configuration has no roots: run `aoe regia setup` or pass ?root=".to_string()
+    });
+    Ok((config.radici, messaggio))
+}
+
+async fn scan_regia(state: &AppState, radici: Vec<PathBuf>) -> anyhow::Result<ScanResponse> {
+    // Resolve the profile's configuration path, then scan without holding the
+    // profile namespace.
+    let percorso_config = state.blocking_on_served_profile(config_path).await??;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<ScanResponse> {
+        let (radici, messaggio) = risolvi_radici(radici, &percorso_config)?;
+        let segnalazioni = scansiona(&radici)
+            .into_iter()
+            .map(ScanSegnalazione::from)
+            .collect();
+        Ok(ScanResponse {
+            segnalazioni,
+            messaggio,
+        })
+    })
+    .await?
+}
+
+/// `GET /api/regia/scan`: configuration findings of the served profile.
+#[tracing::instrument(target = "http.api.regia", skip_all)]
+pub async fn regia_scan(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ScanQuery>,
+) -> Response {
+    match scan_regia(&state, query.root).await {
+        Ok(body) => Json(body).into_response(),
+        Err(error) => {
+            tracing::debug!(target: "server.runtime", %error, "regia configuration scan failed");
+            failed(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "regia_scan_failed",
+                "The regia configuration could not be scanned",
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +328,62 @@ mod tests {
             },
         );
         assert!(queue.is_err(), "an unknown id is an error");
+    }
+
+    #[test]
+    fn roots_come_from_the_regia_configuration() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join(CONFIG_FILE);
+        std::fs::write(&config, r#"{"radici":["/tmp/uno","/tmp/due"]}"#).unwrap();
+        let (radici, messaggio) = risolvi_radici(Vec::new(), &config).unwrap();
+        assert_eq!(
+            radici,
+            vec![PathBuf::from("/tmp/uno"), PathBuf::from("/tmp/due")]
+        );
+        assert!(messaggio.is_none());
+    }
+
+    #[test]
+    fn query_roots_win_over_the_configuration() {
+        let dir = tempdir().unwrap();
+        let config = dir.path().join(CONFIG_FILE);
+        std::fs::write(&config, r#"{"radici":["/tmp/uno"]}"#).unwrap();
+        let (radici, messaggio) =
+            risolvi_radici(vec![PathBuf::from("/tmp/query")], &config).unwrap();
+        assert_eq!(radici, vec![PathBuf::from("/tmp/query")]);
+        assert!(messaggio.is_none());
+    }
+
+    #[test]
+    fn a_missing_configuration_is_an_empty_list_with_a_message() {
+        let dir = tempdir().unwrap();
+        let (radici, messaggio) =
+            risolvi_radici(Vec::new(), &dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(radici.is_empty());
+        assert!(messaggio.unwrap().contains("aoe regia setup"));
+    }
+
+    #[test]
+    fn the_scan_json_never_contains_a_value() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"api_key":"VALORE-FINTO-MAI-ESPORRE","model":"x"}"#,
+        )
+        .unwrap();
+        let segnalazioni: Vec<ScanSegnalazione> = scansiona(&[dir.path().to_path_buf()])
+            .into_iter()
+            .map(ScanSegnalazione::from)
+            .collect();
+        assert_eq!(segnalazioni.len(), 1);
+        assert_eq!(segnalazioni[0].chiave, "api_key");
+        assert_eq!(segnalazioni[0].tipo_problema, "segreto_sospetto");
+        let json = serde_json::to_string(&ScanResponse {
+            segnalazioni,
+            messaggio: None,
+        })
+        .unwrap();
+        assert!(json.contains("api_key"));
+        assert!(!json.contains("VALORE-FINTO-MAI-ESPORRE"));
     }
 }
