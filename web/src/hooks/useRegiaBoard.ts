@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { fetchRegiaBoard, fetchRegiaProjects, moveRegiaCard, undoRegiaMove } from "../lib/api";
+import {
+  fetchRegiaApprovazioni,
+  fetchRegiaBoard,
+  fetchRegiaProjects,
+  inviaRegiaAzione,
+  moveRegiaCard,
+  undoRegiaMove,
+} from "../lib/api";
 import {
   moveCard,
+  type RegiaApprovazioniResponse,
   type RegiaArchWindow,
   type RegiaBoardResponse,
   type RegiaColonna,
@@ -21,6 +29,10 @@ export function useRegiaBoard() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progetto, setProgetto] = useState("");
+  const [approvazioni, setApprovazioni] = useState<RegiaApprovazioniResponse | null>(null);
+  const [azioneBusy, setAzioneBusy] = useState(false);
+  const [azioneErrore, setAzioneErrore] = useState<string | null>(null);
+  const [azioneOk, setAzioneOk] = useState<string | null>(null);
   // The archived detail is closed until a count is opened: the home only
   // shows the strip, never the lists.
   const [finestra, setFinestra] = useState<RegiaArchWindow | null>(null);
@@ -51,14 +63,41 @@ export function useRegiaBoard() {
     if (mounted.current && data) setProjects(data.progetti);
   }, []);
 
+  const loadApprovazioni = useCallback(async () => {
+    const data = await fetchRegiaApprovazioni();
+    if (mounted.current && data) setApprovazioni(data);
+  }, []);
+
   useEffect(() => {
     mounted.current = true;
     void load();
     void loadProjects();
+    void loadApprovazioni();
     return () => {
       mounted.current = false;
     };
-  }, [load, loadProjects]);
+  }, [load, loadProjects, loadApprovazioni]);
+
+  /** Queues one action for a card; the click is the recorded approval. */
+  const inviaAzione = useCallback(
+    async (change: string, azione: string, modello: string) => {
+      if (azioneBusy) return;
+      setAzioneBusy(true);
+      setAzioneErrore(null);
+      setAzioneOk(null);
+      const richiesta = { azione, change, ...(modello.trim() ? { modello: modello.trim() } : {}) };
+      const reply = await inviaRegiaAzione(richiesta);
+      if (!mounted.current) return;
+      if (reply) {
+        setAzioneOk(`${azione} accodata per ${change}`);
+        await loadApprovazioni();
+      } else {
+        setAzioneErrore(`Azione ${azione} non accodata per ${change} (cap pieno o errore)`);
+      }
+      if (mounted.current) setAzioneBusy(false);
+    },
+    [azioneBusy, loadApprovazioni],
+  );
 
   const sposta = useCallback(
     async (card: { progetto: string; change: string }, target: RegiaColonna) => {
@@ -119,5 +158,11 @@ export function useRegiaBoard() {
     reimposta,
     annulla,
     ricarica: load,
+    approvazioni,
+    azioneBusy,
+    azioneErrore,
+    azioneOk,
+    inviaAzione,
+    ricaricaApprovazioni: loadApprovazioni,
   };
 }

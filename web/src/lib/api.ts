@@ -33,11 +33,14 @@ import type {
   SuggestionsSnapshot,
 } from "./types";
 import type {
+  RegiaApprovazioniResponse,
+  RegiaAzioneRequest,
   RegiaBoardResponse,
   RegiaMoveResponse,
   RegiaProjectsResponse,
   RegiaScanResponse,
   RegiaUndoResponse,
+  RegiaVoceCoda,
 } from "./regiaBoard";
 import type { AcpAttachment, ConfigOptionDescriptor, PromptAttachmentInput } from "./acpTypes";
 import type { FreeTextOptions } from "./agentProfile";
@@ -4497,6 +4500,21 @@ export function moveRegiaCard(change: string, colonna: string, progetto?: string
 /** `POST /api/regia/board/undo`: undo the last move. */
 export function undoRegiaMove(): Promise<RegiaUndoResponse | null> {
   return fetchJson<RegiaUndoResponse>("/api/regia/board/undo", jsonInit("POST", {}));
+}
+
+/** `GET /api/regia/approvazioni`: the dispatch queue and its history. */
+export function fetchRegiaApprovazioni(): Promise<RegiaApprovazioniResponse | null> {
+  return fetchJson<RegiaApprovazioniResponse>("/api/regia/approvazioni");
+}
+
+/**
+ * `POST /api/regia/azioni`: queue one approved dashboard action.
+ *
+ * The click is the recorded approval: the server writes an approved queue
+ * entry and the daemon dispatches it on its next tick.
+ */
+export function inviaRegiaAzione(body: RegiaAzioneRequest): Promise<RegiaVoceCoda | null> {
+  return fetchJson<RegiaVoceCoda>("/api/regia/azioni", jsonInit("POST", body));
 }
 
 /**

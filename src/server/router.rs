@@ -372,6 +372,10 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
             "/api/regia/rifiuta",
             post(api::rifiuta).layer(read_only.clone()),
         )
+        .route(
+            "/api/regia/azioni",
+            post(api::azioni).layer(read_only.clone()),
+        )
         .route("/api/docker/status", get(api::docker_status))
         .route("/api/sandbox/image-status", get(api::sandbox_image_status))
         .route(

@@ -105,6 +105,16 @@ impl Azione {
         matches!(self, Self::SecondoAgente)
     }
 
+    /// Human title of the action, matching the v1 dashboard labels.
+    pub fn titolo(self) -> &'static str {
+        match self {
+            Self::Miglioramenti => "Miglioramenti da fare",
+            Self::CercaBug => "Trova bug",
+            Self::Revisione => "Revisione",
+            Self::SecondoAgente => "Implementa prossima fetta",
+        }
+    }
+
     /// The versioned prompt template.
     pub fn template(self) -> &'static str {
         match self {
@@ -211,6 +221,14 @@ pub fn pianifica(voce: &VoceCoda, contesto: &ContestoDispatch) -> Result<Option<
     }))
 }
 
+/// Renders the prompt of one action for `change` in `progetto`.
+pub fn prompt_azione(azione: Azione, change: &str, progetto: &str) -> Result<String> {
+    rendi(
+        azione.template(),
+        &[("change", change), ("progetto", progetto)],
+    )
+}
+
 /// Renders `template`, substituting only the given placeholders.
 fn rendi(template: &str, valori: &[(&str, &str)]) -> Result<String> {
     let mut reso = String::with_capacity(template.len());
@@ -308,6 +326,9 @@ pub fn esegui(
         }
         if !voce.progetto.is_empty() {
             per_voce.progetto = voce.progetto.clone();
+        }
+        if !voce.modello.trim().is_empty() {
+            per_voce.modello_default = voce.modello.clone();
         }
         let Ok(Some(piano)) = pianifica(voce, &per_voce) else {
             continue;

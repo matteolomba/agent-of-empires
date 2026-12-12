@@ -9,6 +9,7 @@ import {
   filtraCards,
   projectNames,
   REGIA_ARCH_WINDOW_TITOLI,
+  REGIA_AZIONI,
   REGIA_COLONNE,
   REGIA_COLONNE_TITOLI,
   serieMax,
@@ -67,11 +68,27 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
     reimposta,
     annulla,
     ricarica,
+    approvazioni,
+    azioneBusy,
+    azioneErrore,
+    azioneOk,
+    inviaAzione,
+    ricaricaApprovazioni,
   } = useRegiaBoard();
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<RegiaColonna | null>(null);
   const [archProgetto, setArchProgetto] = useState("");
+  const [modelloScelto, setModelloScelto] = useState("");
+  const [modelloCustom, setModelloCustom] = useState("");
   const locked = readOnly || cityhall;
+  const modelli = [
+    ...new Set(
+      (approvazioni?.voci ?? [])
+        .map((voce) => voce.modello?.trim() ?? "")
+        .filter((modello) => modello !== ""),
+    ),
+  ].sort();
+  const modello = modelloScelto === "__custom" ? modelloCustom : modelloScelto;
 
   if (loading && !board) {
     return <p className="px-4 py-6 text-meta text-text-dim md:px-8">Loading board…</p>;
@@ -113,6 +130,29 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
             </option>
           ))}
         </select>
+        <select
+          value={modelloScelto}
+          onChange={(event) => setModelloScelto(event.target.value)}
+          className={`${INPUT} w-auto max-w-[14rem]`}
+          aria-label="Model for the next action (second agent only)"
+        >
+          <option value="">Default model</option>
+          {modelli.map((nome) => (
+            <option key={nome} value={nome}>
+              {nome}
+            </option>
+          ))}
+          <option value="__custom">Custom…</option>
+        </select>
+        {modelloScelto === "__custom" && (
+          <input
+            value={modelloCustom}
+            onChange={(event) => setModelloCustom(event.target.value)}
+            placeholder="model id"
+            aria-label="Custom model id"
+            className={`${INPUT} w-auto max-w-[12rem]`}
+          />
+        )}
         <button type="button" className={BUTTON_SECONDARY_SM} onClick={() => void ricarica()} disabled={busy}>
           Refresh
         </button>
@@ -134,6 +174,8 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
           </p>
         )}
         {error && <p className="text-meta text-status-error">{error}</p>}
+        {azioneErrore && <p className="text-meta text-status-error">{azioneErrore}</p>}
+        {azioneOk && <p className="text-meta text-status-fresh">{azioneOk}</p>}
 
         <section className={`${CARD} py-3`}>
           <div className="flex flex-wrap items-center gap-3">
@@ -262,12 +304,48 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
                       setDropTarget(null);
                     }}
                     onReset={() => void reimposta(card)}
+                    onAzione={(azione) => void inviaAzione(card.change, azione, modello)}
+                    azioneBusy={azioneBusy}
                   />
                 ))}
               </section>
             );
           })}
         </div>
+
+        <section className={`${CARD} py-3`}>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-meta font-semibold uppercase tracking-[0.06em] text-text-dim">
+              Dispatch queue
+            </span>
+            <span className="text-meta text-text-secondary">
+              {approvazioni?.voci.length ?? 0} pending
+            </span>
+            <button
+              type="button"
+              className={`${BUTTON_SECONDARY_SM} ml-auto`}
+              onClick={() => void ricaricaApprovazioni()}
+              disabled={azioneBusy}
+            >
+              Refresh queue
+            </button>
+          </div>
+          {(approvazioni?.voci.length ?? 0) === 0 ? (
+            <p className="mt-2 text-meta text-text-dim">No approved action waiting.</p>
+          ) : (
+            <ul className="mt-2 max-h-48 overflow-auto">
+              {approvazioni?.voci.map((voce) => (
+                <li key={voce.id} className="flex flex-wrap items-baseline gap-2 py-0.5 text-meta">
+                  <span className="font-mono text-text-primary">{voce.change}</span>
+                  <span className="text-text-dim">{voce.titolo}</span>
+                  <span className="rounded bg-surface-800 px-1.5 py-0.5 text-text-secondary">{voce.stato}</span>
+                  {voce.modello && <span className="text-text-dim">model {voce.modello}</span>}
+                  <span className="ml-auto text-text-dim">{voce.approvata_il}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
     </div>
   );
@@ -281,9 +359,21 @@ interface CardProps {
   onDragStart: (event: DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onReset: () => void;
+  onAzione: (azione: string) => void;
+  azioneBusy: boolean;
 }
 
-function BoardCard({ card, dragging, locked, busy, onDragStart, onDragEnd, onReset }: CardProps) {
+function BoardCard({
+  card,
+  dragging,
+  locked,
+  busy,
+  onDragStart,
+  onDragEnd,
+  onReset,
+  onAzione,
+  azioneBusy,
+}: CardProps) {
   return (
     <article
       draggable={!locked}
@@ -315,6 +405,19 @@ function BoardCard({ card, dragging, locked, busy, onDragStart, onDragEnd, onRes
             reset
           </button>
         )}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1">
+        {REGIA_AZIONI.map((azione) => (
+          <button
+            key={azione.valore}
+            type="button"
+            onClick={() => onAzione(azione.valore)}
+            disabled={locked || busy || azioneBusy}
+            className="cursor-pointer rounded border border-surface-700/60 px-1.5 py-0.5 text-[10px] text-text-secondary hover:border-brand-500 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {azione.titolo}
+          </button>
+        ))}
       </div>
     </article>
   );

@@ -113,6 +113,48 @@ export interface RegiaProjectsResponse {
   progetti: RegiaProject[];
 }
 
+/** One approved entry of the dispatch queue. */
+export interface RegiaVoceCoda {
+  id: string;
+  sessione: string;
+  progetto: string;
+  change: string;
+  fetta: string;
+  titolo: string;
+  /** Prompt sent on dispatch; never copied into the history. */
+  testo: string;
+  /** Optional model override; absent or empty means the dispatcher default. */
+  modello?: string;
+  stato: string;
+  approvata_il: string;
+  tentativi: number;
+  ultimo_esito: string;
+}
+
+/** `GET /api/regia/approvazioni` body. */
+export interface RegiaApprovazioniResponse {
+  proposte: unknown[];
+  voci: RegiaVoceCoda[];
+  storia: unknown[];
+  snapshot: Record<string, unknown>;
+  rifiutate: string[];
+}
+
+/** The four dashboard actions, in the server's declaration order. */
+export const REGIA_AZIONI = [
+  { valore: "miglioramenti", titolo: "Miglioramenti" },
+  { valore: "bug", titolo: "Cerca bug" },
+  { valore: "revisione", titolo: "Revisione" },
+  { valore: "implementa", titolo: "Secondo agente" },
+] as const;
+
+/** One action request: action, change and optional model. */
+export interface RegiaAzioneRequest {
+  azione: string;
+  change: string;
+  modello?: string;
+}
+
 /** The archived detail windows: all, today, last 7 days, last 30 days. */
 export type RegiaArchWindow = "tutto" | "oggi" | "settimana" | "mese";
 

@@ -7,8 +7,11 @@
 //! Authentication is the server-wide middleware, so the v1 guards (token
 //! outside localhost, Origin) apply unchanged.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     extract::{Query, State},
@@ -20,8 +23,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{api_error, AppState};
 use crate::cli::regia::{RegiaConfig, CONFIG_FILE};
-use crate::regia::approvals::{ApprovalQueue, APPROVAZIONI_FILE};
+use crate::regia::approvals::{self, ApprovalQueue, VoceCoda, APPROVAZIONI_FILE, STATO_APPROVATA};
+use crate::regia::dispatch::{self, Azione as AzioneDispatch, CAP_AZIONI};
+use crate::regia::registry::{build_registry, Registry, Voce as VoceRegistro};
 use crate::regia::setup::{scansiona, Segnalazione, TipoProblema};
+use crate::session::{Config, Instance, Storage};
 
 /// Body of `POST /api/regia/approva`.
 #[derive(Debug, Deserialize)]
@@ -155,6 +161,276 @@ pub async fn rifiuta(
                 StatusCode::BAD_REQUEST,
                 "rifiuta_failed",
                 "The proposal could not be rejected",
+            )
+        }
+    }
+}
+
+/// Body of `POST /api/regia/azioni`.
+#[derive(Debug, Deserialize)]
+pub struct AzioniBody {
+    /// One of the four dashboard actions; serde rejects an unknown name.
+    pub azione: AzioneDispatch,
+    /// OpenSpec change id, resolved against the served profile's registry.
+    pub change: String,
+    /// Optional model, only honored by actions that accept one.
+    #[serde(default)]
+    pub modello: Option<String>,
+}
+
+/// Why an action request was refused before touching the queue.
+#[derive(Debug)]
+enum ErroreAzione {
+    /// No open change has this id.
+    ChangeSconosciuta(String),
+    /// The same change id exists in more than one project.
+    ChangeAmbigua(String),
+    /// A model starting with `-` could be read as an omp flag.
+    ModelloNonValido,
+    /// Anything else (registry, queue or storage failure).
+    Altro(anyhow::Error),
+}
+
+impl fmt::Display for ErroreAzione {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ChangeSconosciuta(change) => write!(f, "change sconosciuta: {change}"),
+            Self::ChangeAmbigua(change) => write!(f, "change ambigua: {change}"),
+            Self::ModelloNonValido => write!(f, "modello non valido"),
+            Self::Altro(error) => write!(f, "{error:#}"),
+        }
+    }
+}
+
+impl std::error::Error for ErroreAzione {}
+
+impl From<anyhow::Error> for ErroreAzione {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Altro(error)
+    }
+}
+
+/// What one action request produced.
+enum EsitoAzioni {
+    /// The approved entry written to the queue.
+    Accodata(VoceCoda),
+    /// Two entries were already approved or sent and not dispatched yet.
+    CapPieno,
+}
+
+/// Counter that keeps two clicks in the same millisecond distinct.
+static AZIONE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Stable id of a web action entry: target, change and a unique suffix.
+fn id_azione(sessione: &str, change: &str) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|durata| durata.as_millis())
+        .unwrap_or(0);
+    let seq = AZIONE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "{sessione}|{change}|web-{}-{millis}-{seq}",
+        std::process::id()
+    )
+}
+
+/// Resolves one change id to its registry entry, refusing ambiguity.
+fn risolvi_change<'a>(
+    registro: &'a Registry,
+    change: &str,
+) -> Result<&'a VoceRegistro, ErroreAzione> {
+    let mut trovate = registro.voci.iter().filter(|voce| voce.id == change);
+    match (trovate.next(), trovate.next()) {
+        (Some(voce), None) => Ok(voce),
+        (None, _) => Err(ErroreAzione::ChangeSconosciuta(change.to_string())),
+        (Some(_), Some(_)) => Err(ErroreAzione::ChangeAmbigua(change.to_string())),
+    }
+}
+
+/// Whether two stored paths name the same project directory.
+fn stessa_cartella(a: &str, b: &str) -> bool {
+    let normale = |path: &str| path.trim_end_matches(['/', '\\']).to_string();
+    normale(a) == normale(b)
+}
+
+/// Default session for a project: a live row in that directory, idle first.
+fn sessione_predefinita<'a>(istanze: &'a [Instance], progetto_path: &str) -> Option<&'a Instance> {
+    use crate::session::Status;
+    istanze
+        .iter()
+        .filter(|istanza| {
+            istanza.trashed_at.is_none() && stessa_cartella(&istanza.project_path, progetto_path)
+        })
+        .min_by_key(|istanza| match istanza.status {
+            Status::Idle => 0,
+            Status::Waiting => 1,
+            Status::Running => 2,
+            Status::Starting | Status::Creating => 3,
+            _ => 4,
+        })
+}
+
+/// Model for an action: the explicit pick, else the session's, else the
+/// configured omp default. Actions that do not accept a model get none.
+fn scegli_modello(
+    azione: AzioneDispatch,
+    richiesto: Option<&str>,
+    sessione: Option<&str>,
+    configurato: Option<&str>,
+) -> Result<Option<String>, ErroreAzione> {
+    if !azione.usa_modello() {
+        return Ok(None);
+    }
+    if let Some(modello) = richiesto.map(str::trim).filter(|m| !m.is_empty()) {
+        if modello.starts_with('-') {
+            return Err(ErroreAzione::ModelloNonValido);
+        }
+        return Ok(Some(modello.to_string()));
+    }
+    Ok([sessione, configurato]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|modello| !modello.is_empty())
+        .map(str::to_string))
+}
+
+/// Configured default model of the omp Agent, if the configuration loads.
+fn modello_configurato() -> Option<String> {
+    Config::load()
+        .ok()?
+        .acp
+        .acp_defaults_for("omp")
+        .and_then(|defaults| defaults.model())
+}
+
+/// Builds the approved queue entry of one action.
+fn costruisci_voce(
+    azione: AzioneDispatch,
+    change: &str,
+    voce_registro: &VoceRegistro,
+    sessione: &str,
+    modello: Option<String>,
+) -> Result<VoceCoda, ErroreAzione> {
+    Ok(VoceCoda {
+        id: id_azione(sessione, change),
+        sessione: sessione.to_string(),
+        progetto: voce_registro.progetto.clone(),
+        change: change.to_string(),
+        fetta: voce_registro
+            .fette
+            .iter()
+            .find(|fetta| !fetta.fatta)
+            .map(|fetta| fetta.n.clone())
+            .unwrap_or_else(|| "-".to_string()),
+        titolo: azione.titolo().to_string(),
+        collisioni_basse: 0,
+        collisioni_alte: 0,
+        testo: dispatch::prompt_azione(azione, change, &voce_registro.progetto)?,
+        modello: modello.unwrap_or_default(),
+        stato: STATO_APPROVATA.to_string(),
+        approvata_il: approvals::now_utc_iso8601(),
+        tentativi: 0,
+        ultimo_esito: String::new(),
+    })
+}
+
+/// Builds and queues one approved web action.
+fn accoda_dal_web(
+    path: &Path,
+    profile: &str,
+    body: AzioniBody,
+) -> Result<EsitoAzioni, ErroreAzione> {
+    let radici = super::board::project_roots(profile)?;
+    let registro = build_registry(&radici);
+    let voce_registro = risolvi_change(&registro, &body.change)?;
+
+    let istanze = Storage::open_unwatched(profile)
+        .and_then(|storage| storage.load_instances_readonly())
+        .unwrap_or_default();
+    let sessione = sessione_predefinita(&istanze, &voce_registro.progetto_path);
+    let modello = scegli_modello(
+        body.azione,
+        body.modello.as_deref(),
+        sessione.and_then(|istanza| istanza.agent_model.as_deref()),
+        modello_configurato().as_deref(),
+    )?;
+    let voce = costruisci_voce(
+        body.azione,
+        &body.change,
+        voce_registro,
+        sessione.map(|istanza| istanza.id.as_str()).unwrap_or("web"),
+        modello,
+    )?;
+
+    let mut coda = load_or_default(path)?;
+    if !coda.accoda_azione(voce.clone(), CAP_AZIONI) {
+        return Ok(EsitoAzioni::CapPieno);
+    }
+    coda.save(path)?;
+    Ok(EsitoAzioni::Accodata(voce))
+}
+
+/// Runs one action request under the served profile.
+async fn esegui_azione(state: &AppState, body: AzioniBody) -> Result<EsitoAzioni, ErroreAzione> {
+    let profile = state.served_profile().to_string();
+    let path = state
+        .blocking_on_served_profile(queue_path)
+        .await
+        .map_err(|error| ErroreAzione::Altro(error.into()))?
+        .map_err(ErroreAzione::Altro)?;
+    tokio::task::spawn_blocking(move || accoda_dal_web(&path, &profile, body))
+        .await
+        .map_err(|error| ErroreAzione::Altro(error.into()))?
+}
+
+/// `POST /api/regia/azioni`: queue one approved dashboard action.
+#[tracing::instrument(target = "http.api.regia", skip_all)]
+pub async fn azioni(
+    State(state): State<Arc<AppState>>,
+    body: Result<Json<AzioniBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    if state.read_only {
+        return super::read_only_response();
+    }
+    let Json(body) = match body {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match esegui_azione(&state, body).await {
+        Ok(EsitoAzioni::Accodata(voce)) => (StatusCode::CREATED, Json(voce)).into_response(),
+        Ok(EsitoAzioni::CapPieno) => failed(
+            StatusCode::TOO_MANY_REQUESTS,
+            "azioni_cap",
+            "Two actions are already pending dispatch",
+        ),
+        Err(ErroreAzione::ChangeSconosciuta(change)) => {
+            tracing::debug!(target: "server.runtime", %change, "web action for an unknown change");
+            failed(
+                StatusCode::NOT_FOUND,
+                "change_sconosciuta",
+                "The change is not in the OpenSpec registry",
+            )
+        }
+        Err(ErroreAzione::ChangeAmbigua(change)) => {
+            tracing::debug!(target: "server.runtime", %change, "web action for an ambiguous change");
+            failed(
+                StatusCode::BAD_REQUEST,
+                "change_ambigua",
+                "The change id exists in more than one project",
+            )
+        }
+        Err(ErroreAzione::ModelloNonValido) => failed(
+            StatusCode::BAD_REQUEST,
+            "modello_non_valido",
+            "The model must not start with a dash",
+        ),
+        Err(ErroreAzione::Altro(error)) => {
+            tracing::debug!(target: "server.runtime", %error, "web action failed");
+            failed(
+                StatusCode::BAD_REQUEST,
+                "azione_failed",
+                "The action could not be queued",
             )
         }
     }
@@ -361,6 +637,129 @@ mod tests {
             risolvi_radici(Vec::new(), &dir.path().join(CONFIG_FILE)).unwrap();
         assert!(radici.is_empty());
         assert!(messaggio.unwrap().contains("aoe regia setup"));
+    }
+
+    fn voce_registro(id: &str, progetto: &str) -> VoceRegistro {
+        VoceRegistro {
+            id: id.to_string(),
+            progetto: progetto.to_string(),
+            progetto_path: format!("/progetti/{progetto}"),
+            change_path: format!("/progetti/{progetto}/openspec/changes/{id}"),
+            stato: crate::regia::registry::Stato::InCorso,
+            tasks_totali: 2,
+            tasks_fatte: 1,
+            fette: vec![
+                crate::regia::registry::Fetta {
+                    n: "1.1".to_string(),
+                    titolo: "prima".to_string(),
+                    fatta: true,
+                },
+                crate::regia::registry::Fetta {
+                    n: "1.2".to_string(),
+                    titolo: "seconda".to_string(),
+                    fatta: false,
+                },
+            ],
+            fette_bloccate: Vec::new(),
+            file: Vec::new(),
+            capacita: Vec::new(),
+            decisioni_aperte: Vec::new(),
+        }
+    }
+
+    fn voce_coda(id: &str, stato: &str) -> VoceCoda {
+        VoceCoda {
+            id: id.to_string(),
+            sessione: "s1".to_string(),
+            progetto: "p".to_string(),
+            change: "c".to_string(),
+            fetta: "1.1".to_string(),
+            titolo: "titolo".to_string(),
+            collisioni_basse: 0,
+            collisioni_alte: 0,
+            testo: "prompt segreto".to_string(),
+            modello: String::new(),
+            stato: stato.to_string(),
+            approvata_il: "2026-12-12T10:00:00+00:00".to_string(),
+            tentativi: 0,
+            ultimo_esito: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_web_action_builds_an_approved_entry_without_the_prompt_in_history() {
+        let registro = voce_registro("c1", "p");
+        let voce = costruisci_voce(
+            AzioneDispatch::SecondoAgente,
+            "c1",
+            &registro,
+            "s1",
+            Some("opus".to_string()),
+        )
+        .unwrap();
+        assert_eq!(voce.stato, STATO_APPROVATA);
+        assert_eq!(voce.progetto, "p");
+        assert_eq!(voce.fetta, "1.2");
+        assert_eq!(voce.modello, "opus");
+        assert!(voce.testo.contains("procedura `implementa`"));
+        assert!(!voce.approvata_il.is_empty());
+
+        let mut coda = ApprovalQueue::default();
+        assert!(coda.accoda_azione(voce.clone(), CAP_AZIONI));
+        assert_eq!(coda.voci().len(), 1);
+        assert_eq!(coda.voci()[0], voce);
+        let evento = coda.storia().last().unwrap();
+        assert_eq!(evento.evento, "azione");
+        assert_eq!(evento.esito, "approvata");
+        let storia = serde_json::to_string(coda.storia()).unwrap();
+        assert!(!storia.contains("prompt"));
+    }
+
+    #[test]
+    fn the_pending_cap_refuses_a_third_entry() {
+        let mut coda = ApprovalQueue::default();
+        assert!(coda.accoda_azione(voce_coda("a", STATO_APPROVATA), CAP_AZIONI));
+        assert!(coda.accoda_azione(
+            voce_coda("b", crate::regia::approvals::STATO_INVIATA),
+            CAP_AZIONI
+        ));
+        assert!(!coda.accoda_azione(voce_coda("c", STATO_APPROVATA), CAP_AZIONI));
+        assert_eq!(coda.voci().len(), CAP_AZIONI);
+        assert_eq!(coda.pendenti(), CAP_AZIONI);
+    }
+
+    #[test]
+    fn an_unknown_action_is_rejected_by_serde() {
+        let body = serde_json::json!({"azione": "sconosciuta", "change": "c"});
+        assert!(serde_json::from_value::<AzioniBody>(body).is_err());
+    }
+
+    #[test]
+    fn an_unknown_change_is_a_typed_error() {
+        let registro = Registry {
+            schema: crate::regia::registry::SCHEMA,
+            voci: vec![voce_registro("c1", "p")],
+        };
+        assert!(matches!(
+            risolvi_change(&registro, "manca"),
+            Err(ErroreAzione::ChangeSconosciuta(_))
+        ));
+        assert_eq!(risolvi_change(&registro, "c1").unwrap().progetto, "p");
+    }
+
+    #[tokio::test]
+    async fn azioni_is_refused_in_read_only_mode() {
+        let state =
+            crate::server::test_support::build_test_app_state_configured(Vec::new(), |state| {
+                state.read_only = true
+            });
+        let body = AzioniBody {
+            azione: AzioneDispatch::Miglioramenti,
+            change: "c1".to_string(),
+            modello: None,
+        };
+        let response = azioni(State(state), Ok(Json(body))).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
