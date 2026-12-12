@@ -50,9 +50,20 @@ Aliasare `pi` a `omp` non basta. Serve un profilo `omp` dedicato (fetta 4.1) con
 - rilevamento stato proprio, non `detect_pi_status`;
 - nessuna dipendenza dall'estensione Pi per l'identità.
 
+## Verifica diretta dei flag di omp (2026-12-12)
+
+In WSL, con `omp.exe` in un pane tmux e `--session-dir` isolato:
+
+- `--session-id <uuid>` avvia una sessione con quell'id; il file
+  `<timestamp>_<uuid>.jsonl` compare solo dopo il primo prompt.
+- `--resume <uuid>` riapre la stessa conversazione (risposta precedente visibile).
+- Senza prompt, uccidendo il processo prima del primo messaggio la sessione non è
+  persistita e `--resume <uuid>` risponde `Session "<uuid>" not found` (exit 1).
+  Per questo il riavvio AoE di una sessione mai usata deve ricadere su
+  `--session-id <stesso uuid>`, che omp apre come nuova sessione sotto lo stesso id.
+
 ## Limiti
 
 - Niente herdr su Windows e niente omp nativo Linux su questa macchina: il backend herdr si
   prova in CI (test unitari sul protocollo) e su una macchina Linux con herdr.
-- La prova di ripresa reale di omp (stessa conversazione dopo restart) resta da fare dove
-  omp gira nativamente.
+- Resta da provare il giro completo AoE → backend herdr → omp sulla macchina Linux.
