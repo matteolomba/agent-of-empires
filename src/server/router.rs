@@ -348,6 +348,9 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
                 .delete(api::delete_project)
                 .layer(read_only.clone()),
         )
+        // Regia board reads over the OpenSpec changes of the served profile.
+        .route("/api/board", get(api::board))
+        .route("/api/progetti", get(api::progetti))
         .route("/api/docker/status", get(api::docker_status))
         .route("/api/sandbox/image-status", get(api::sandbox_image_status))
         .route(
