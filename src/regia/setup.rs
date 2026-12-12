@@ -271,6 +271,64 @@ pub fn proponi_config(ambiente: &Ambiente) -> ConfigProposta {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Migration from regia v1
+// ---------------------------------------------------------------------------
+
+/// The v1 board unit, relative to the systemd user directory.
+pub const V1_WEB_UNIT: &str = "regia-web.service";
+
+/// What the v1 configuration contributes to a setup proposal.
+///
+/// Only the port number and whether a token existed are kept: a token value,
+/// inline or in its file, is never read, stored or printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MigrazioneV1 {
+    /// Roots the v1 board scanned; the v1 default `~/sviluppo` when it exists.
+    pub radici: Vec<PathBuf>,
+    /// Port from the v1 unit, when it names one.
+    pub porta: Option<u16>,
+    /// The v1 unit pointed at a token; its value must come from the daemon's
+    /// environment, never from this migration.
+    pub token_presente: bool,
+}
+
+/// Read the v1 board unit and the v1 default root.
+///
+/// `unit_dir` is usually `~/.config/systemd/user`, `home` the user's home.
+/// The unit's `ExecStart` is parsed flag by flag; the argument after
+/// `--token` / `--token-file` is skipped without being read.
+pub fn migra_v1(unit_dir: &Path, home: &Path) -> MigrazioneV1 {
+    let mut out = MigrazioneV1::default();
+    if let Ok(testo) = std::fs::read_to_string(unit_dir.join(V1_WEB_UNIT)) {
+        if let Some(riga) = testo
+            .lines()
+            .find(|riga| riga.trim_start().starts_with("ExecStart="))
+        {
+            let argomenti: Vec<&str> = riga.split_whitespace().collect();
+            let mut i = 0;
+            while i < argomenti.len() {
+                match argomenti[i] {
+                    "--port" => {
+                        out.porta = argomenti.get(i + 1).and_then(|valore| valore.parse().ok());
+                        i += 2;
+                    }
+                    "--token" | "--token-file" => {
+                        out.token_presente = true;
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+        }
+    }
+    let sviluppo = home.join("sviluppo");
+    if sviluppo.is_dir() {
+        out.radici.push(sviluppo);
+    }
+    out
+}
+
 fn toml_string(valore: &str) -> String {
     let mut out = String::with_capacity(valore.len() + 2);
     out.push('"');
@@ -786,5 +844,38 @@ mod tests {
         let mut ordinato = primo.clone();
         ordinato.sort();
         assert_eq!(primo, ordinato);
+    }
+
+    #[test]
+    fn migra_v1_legge_porta_e_presenza_del_token_senza_valori() {
+        let temp = tempdir().unwrap();
+        let unit = temp.path().join("systemd");
+        std::fs::create_dir_all(&unit).unwrap();
+        let segreto = "valore-che-non-deve-uscire";
+        std::fs::write(
+            unit.join(V1_WEB_UNIT),
+            format!(
+                "[Service]\nExecStart=/usr/bin/python3 regia.py web --host 0.0.0.0 --port 9123 --token-file /home/me/.local/state/regia/token\n# nota: {segreto}\n"
+            ),
+        )
+        .unwrap();
+        let home = temp.path().join("home");
+        std::fs::create_dir_all(home.join("sviluppo")).unwrap();
+
+        let migrazione = migra_v1(&unit, &home);
+
+        assert_eq!(migrazione.porta, Some(9123));
+        assert!(migrazione.token_presente);
+        assert_eq!(migrazione.radici, vec![home.join("sviluppo")]);
+        let resa = format!("{migrazione:?}");
+        assert!(!resa.contains(segreto), "{resa}");
+        assert!(!resa.contains("state/regia/token"), "{resa}");
+    }
+
+    #[test]
+    fn migra_v1_senza_unit_resta_vuota() {
+        let temp = tempdir().unwrap();
+        let migrazione = migra_v1(&temp.path().join("assente"), temp.path());
+        assert_eq!(migrazione, MigrazioneV1::default());
     }
 }
