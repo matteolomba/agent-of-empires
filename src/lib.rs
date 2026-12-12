@@ -22,6 +22,7 @@ pub mod mcp_oauth;
 pub mod migrations;
 pub mod plugin;
 pub mod process;
+pub mod regia;
 pub mod server;
 pub mod session;
 pub mod sound;
