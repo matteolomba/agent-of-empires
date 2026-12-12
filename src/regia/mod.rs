@@ -10,6 +10,7 @@
 
 pub mod approvals;
 pub mod board_state;
+pub mod dispatch;
 pub mod omp_metrics;
 pub mod registry;
 pub mod setup;
