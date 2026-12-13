@@ -1,11 +1,11 @@
 name: regia CI
 
 # Fork-only workflow: upstream's own workflows stay untouched, this one gates
-# the regia-herdr-backend branch with a Linux build + test run.
+# the regia-herdr-backend branch and main with a Linux build + test run.
 
 on:
   push:
-    branches: [regia-herdr-backend]
+    branches: [regia-herdr-backend, main]
   pull_request:
   workflow_dispatch:
 
