@@ -22,6 +22,7 @@ pub mod plugin;
 pub mod profile;
 pub mod project;
 pub mod ps;
+pub mod regia;
 pub mod remove;
 pub mod runtime_read;
 pub mod sandbox;

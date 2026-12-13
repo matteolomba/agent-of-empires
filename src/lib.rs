@@ -13,6 +13,8 @@ pub mod events;
 pub mod file_watch;
 pub mod git;
 pub mod github;
+#[cfg(unix)]
+pub mod herdr;
 pub mod hooks;
 pub mod json_probe;
 pub mod logging;
@@ -20,6 +22,7 @@ pub mod mcp_oauth;
 pub mod migrations;
 pub mod plugin;
 pub mod process;
+pub mod regia;
 pub mod server;
 pub mod session;
 pub mod sound;

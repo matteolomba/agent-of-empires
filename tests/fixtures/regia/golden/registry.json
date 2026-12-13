@@ -1,0 +1,91 @@
+{
+ "schema": 1,
+ "voci": [
+  {
+   "capacita": [
+    "session-backend"
+   ],
+   "change_path": "<ROOT>/alfa/openspec/changes/change-due",
+   "decisioni_aperte": [],
+   "fette": [
+    {
+     "fatta": true,
+     "n": "1.1",
+     "titolo": "Tutto fatto"
+    }
+   ],
+   "fette_bloccate": [],
+   "file": [
+    "src/condiviso.rs"
+   ],
+   "id": "change-due",
+   "progetto": "alfa",
+   "progetto_path": "<ROOT>/alfa",
+   "stato": "fatto",
+   "tasks_fatte": 1,
+   "tasks_totali": 1
+  },
+  {
+   "capacita": [
+    "decisione:D1",
+    "session-backend"
+   ],
+   "change_path": "<ROOT>/alfa/openspec/changes/change-uno",
+   "decisioni_aperte": [
+    "D1"
+   ],
+   "fette": [
+    {
+     "fatta": true,
+     "n": "1.1",
+     "titolo": "Prima fetta"
+    },
+    {
+     "fatta": false,
+     "n": "1.2",
+     "titolo": "Seconda fetta"
+    },
+    {
+     "fatta": false,
+     "n": "2.1",
+     "titolo": "Terza fetta"
+    }
+   ],
+   "fette_bloccate": [
+    "2"
+   ],
+   "file": [
+    "src/alfa.rs",
+    "src/condiviso.rs"
+   ],
+   "id": "change-uno",
+   "progetto": "alfa",
+   "progetto_path": "<ROOT>/alfa",
+   "stato": "bloccato",
+   "tasks_fatte": 1,
+   "tasks_totali": 3
+  },
+  {
+   "capacita": [
+    "regia-board"
+   ],
+   "change_path": "<ROOT>/beta/docs/openspec/changes/change-beta",
+   "decisioni_aperte": [],
+   "fette": [
+    {
+     "fatta": false,
+     "n": "1.1",
+     "titolo": "Da fare"
+    }
+   ],
+   "fette_bloccate": [],
+   "file": [],
+   "id": "change-beta",
+   "progetto": "beta",
+   "progetto_path": "<ROOT>/beta",
+   "stato": "pianificato",
+   "tasks_fatte": 0,
+   "tasks_totali": 1
+  }
+ ]
+}

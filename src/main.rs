@@ -411,6 +411,12 @@ async fn run(
             );
         }
         Some(Commands::Setup(args)) => return exit_zero(cli::setup::run(args).await),
+        Some(Commands::Regia { command }) => {
+            return exit_zero(cli::regia::run(
+                cli.profile.as_deref().unwrap_or_default(),
+                command,
+            ))
+        }
         Some(Commands::Session {
             command:
                 command @ (cli::session::SessionCommands::Pin(_)

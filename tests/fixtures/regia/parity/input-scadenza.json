@@ -1,0 +1,70 @@
+{
+ "completo": true,
+ "ora": "2026-12-12T10:00:00+00:00",
+ "registro": {
+  "schema": 1,
+  "voci": [
+   {
+    "capacita": [
+     "session-backend"
+    ],
+    "change_path": "/work/alfa/openspec/changes/change-uno",
+    "decisioni_aperte": [],
+    "fette": [
+     {
+      "fatta": false,
+      "n": "1.2",
+      "titolo": "Seconda fetta"
+     }
+    ],
+    "fette_bloccate": [],
+    "file": [
+     "src/alfa.rs"
+    ],
+    "id": "change-uno",
+    "progetto": "alfa",
+    "progetto_path": "/work/alfa",
+    "stato": "in corso",
+    "tasks_fatte": 0,
+    "tasks_totali": 1
+   }
+  ]
+ },
+ "sessioni": [
+  {
+   "cwd": "/work/alfa",
+   "id": "s-idle",
+   "nome": "change-uno worker",
+   "stato": "idle"
+  }
+ ],
+ "stato": {
+  "coda": [
+   {
+    "approvata_il": "2026-12-12T09:29:00+00:00",
+    "change": "change-uno",
+    "fetta": "1.2",
+    "id": "s-idle|change-uno|1.2",
+    "progetto": "alfa",
+    "sessione": "s-idle",
+    "stato": "approvata",
+    "tentativi": 0,
+    "testo": "Procedi con la fetta 1.2: Seconda fetta",
+    "titolo": "Seconda fetta",
+    "ultimo_esito": ""
+   }
+  ],
+  "proposte": [],
+  "rifiutate": [],
+  "sessioni": {
+   "s-idle": {
+    "cwd": "/work/alfa",
+    "da": "2026-12-12T09:50:00+00:00",
+    "ferma_segnalata": false,
+    "nome": "change-uno worker",
+    "stato": "idle"
+   }
+  },
+  "snapshot": {}
+ }
+}

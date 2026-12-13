@@ -1,0 +1,13 @@
+{
+ "azioni": [],
+ "coda": [],
+ "ferma_segnalata": {
+  "s-idle": true
+ },
+ "ferme": [],
+ "inviate": [],
+ "proposte": [],
+ "scadute": [],
+ "segnalazioni": [],
+ "transizioni": []
+}

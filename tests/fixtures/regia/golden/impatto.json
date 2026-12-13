@@ -1,0 +1,19 @@
+{
+ "alte": 1,
+ "basse": 1,
+ "change": "change-uno",
+ "collisioni": [
+  {
+   "altra": "change-due",
+   "file": "src/condiviso.rs",
+   "progetto": "alfa",
+   "severita": "alta"
+  },
+  {
+   "altra": "change-due",
+   "capacita": "session-backend",
+   "progetto": "alfa",
+   "severita": "bassa"
+  }
+ ]
+}

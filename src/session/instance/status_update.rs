@@ -6,6 +6,11 @@ use super::*;
 /// The rule [`Instance::detect_pane_now`] reports when the pane could not be captured.
 pub(crate) const CAPTURE_FAILED_RULE: &str = "capture_failed";
 
+/// Error latched when the herdr pane a session records is no longer listed.
+const HERDR_PANE_GONE_ERROR: &str = "The herdr pane for this session is gone. Restart the session.";
+/// Remedial lead for a herdr pane that ended, before any diagnostic.
+const HERDR_PANE_GONE_LEAD: &str = "The herdr pane ended.";
+
 /// The pane text to detect on: the fresh capture, else the caller's. `None` when neither
 /// exists, so a failed capture decides nothing rather than reading as an empty screen.
 fn detection_content<'a>(
@@ -430,6 +435,60 @@ impl Instance {
         self.settle_mode(prior, evidence);
     }
 
+    /// One poll for a herdr-backed row: the backend's normalized status for the
+    /// pane this row recorded, or a latched error when the pane is gone or the
+    /// socket unreachable.
+    fn poll_herdr_screen(&mut self) -> ModeEvidence {
+        use crate::session::backend::BackendKind;
+
+        let Some(pane) = self.herdr_pane_id.clone() else {
+            return ModeEvidence::Unread;
+        };
+        let listed = match crate::session::backend::backend_for(BackendKind::Herdr)
+            .and_then(|backend| backend.list())
+        {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::trace!(target: "session.store",
+                    "status '{}': herdr unreachable, setting Error: {error:#}",
+                    self.title
+                );
+                self.latch_tmux_error(&format!("Could not reach herdr: {error:#}"));
+                return ModeEvidence::Unread;
+            }
+        };
+        let Some(session) = listed
+            .into_iter()
+            .find(|session| session.handle.name == pane)
+        else {
+            tracing::trace!(target: "session.store",
+                "status '{}': herdr no longer lists pane {}, setting Error",
+                self.title,
+                pane
+            );
+            self.latch_missing_pane(
+                TmuxAbsence::Gone,
+                HERDR_PANE_GONE_ERROR,
+                HERDR_PANE_GONE_LEAD,
+            );
+            return ModeEvidence::Unread;
+        };
+        self.unknown_since = None;
+        self.ever_confirmed_present = true;
+        // The pane shows again, so it explains itself from the backend's own
+        // status rather than a stale tmux absence.
+        if self.last_error.absence().is_some() {
+            self.last_error.clear();
+            self.detection.activity = None;
+            self.detection.captured_at = None;
+            self.detection.observation_key = None;
+            self.detection.hook = None;
+            self.detection.ended = false;
+        }
+        self.status = session.status;
+        ModeEvidence::Unread
+    }
+
     /// One poll, returning what it saw of the screen the mode is read from.
     fn poll_screen(
         &mut self,
@@ -483,6 +542,12 @@ impl Instance {
                 self.status = Status::Starting;
                 return ModeEvidence::Unread;
             }
+        }
+
+        // A row recording a herdr pane reports the agent status herdr holds
+        // for it; there is no tmux capture to read, and no tmux session to probe.
+        if self.herdr_handle().is_some() {
+            return self.poll_herdr_screen();
         }
 
         let session = match resolved_name {
@@ -4249,5 +4314,78 @@ HISTORY_READY",
             Status::Error,
             "death outranks a protected wrapper and title"
         );
+    }
+
+    #[cfg(unix)]
+    fn herdr_snapshot_server(
+        panes: serde_json::Value,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("herdr.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let id = request["id"].clone();
+            socket
+                .write_all(
+                    serde_json::json!({
+                        "id": id,
+                        "result": {"type": "session_snapshot", "snapshot": {"panes": panes}}
+                    })
+                    .to_string()
+                    .as_bytes(),
+                )
+                .unwrap();
+            socket.write_all(b"\n").unwrap();
+        });
+        (dir, path, server)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_herdr_row_reads_its_status_from_the_backend_list() {
+        use crate::session::backend::herdr_backend::with_test_socket;
+
+        let (_dir, path, server) = herdr_snapshot_server(serde_json::json!([
+            {"pane_id": "w0:p9", "cwd": "/tmp", "agent": "omp", "agent_status": "working"}
+        ]));
+        let mut inst = Instance::new("herdr status", "/tmp/aoe-herdr-status");
+        inst.tool = "omp".into();
+        inst.herdr_pane_id = Some("w0:p9".into());
+        with_test_socket(&path, || inst.update_status_once(None, None));
+        assert_eq!(inst.status, Status::Running);
+        server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_herdr_pane_latches_an_error() {
+        use crate::session::backend::herdr_backend::with_test_socket;
+
+        let (_dir, path, server) = herdr_snapshot_server(serde_json::json!([]));
+        let mut inst = Instance::new("herdr gone", "/tmp/aoe-herdr-gone");
+        inst.tool = "omp".into();
+        inst.herdr_pane_id = Some("w0:p9".into());
+        with_test_socket(&path, || inst.update_status_once(None, None));
+        assert_eq!(inst.status, Status::Error);
+        assert!(
+            inst.last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("herdr pane"),
+            "{:?}",
+            inst.last_error
+        );
+        server.join().unwrap();
     }
 }

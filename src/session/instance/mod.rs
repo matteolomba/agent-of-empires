@@ -864,6 +864,17 @@ pub struct Instance {
     /// Poller observations must carry this through the storage CAS to update the sid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) omp_capture_generation: Option<String>,
+    /// The herdr pane backing this session, when its agent profile runs on the
+    /// herdr substrate. Persisted so restart, attach, send and status polling
+    /// address the same pane; absent on tmux sessions and older rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) herdr_pane_id: Option<String>,
+    /// True when this row mirrors a herdr pane AoE did not start: an omp
+    /// session already open in herdr, imported so it appears in the list.
+    /// Killing or deleting the row leaves the pane alone until
+    /// `aoe session adopt` clears this flag and hands the pane to AoE.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) esterna: bool,
     /// Monotone token for pane lifecycle commits. Async/CLI result merges may
     /// update lifecycle-owned fields only when they are at least this recent.
     #[serde(default, skip_serializing_if = "is_zero_u64")]

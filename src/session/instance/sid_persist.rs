@@ -252,6 +252,10 @@ impl Instance {
                 self.pi_session_path.clone(),
             );
             instance.active_execution = self.active_execution.clone();
+            // The substrate pane this launch created (herdr) or cleared (tmux),
+            // written with the rest of the launch state so a restart addresses
+            // the same pane.
+            instance.herdr_pane_id.clone_from(&self.herdr_pane_id);
             instance
                 .retroactive_capture_excludes
                 .clone_from(&self.retroactive_capture_excludes);

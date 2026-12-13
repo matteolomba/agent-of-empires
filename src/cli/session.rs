@@ -93,6 +93,11 @@ pub enum SessionCommands {
     /// Unpin a session
     Unpin(SessionIdArgs),
 
+    /// Adopt an external herdr session: hand its pane to AoE so it can be
+    /// started, stopped and closed like any other session. Refused when the
+    /// pane no longer exists in herdr.
+    Adopt(SessionIdArgs),
+
     /// Archive a session: move it to the Archived section and tear down its
     /// tmux sessions. Worktree, branch, container preserved. `--no-kill`
     /// skips tmux teardown. See #1868.
@@ -416,6 +421,7 @@ pub async fn run(profile: &str, command: SessionCommands) -> Result<()> {
         SessionCommands::Unsnooze(args) => unsnooze_session(profile, args).await,
         SessionCommands::Pin(args) => set_pin(profile, args, true).await,
         SessionCommands::Unpin(args) => set_pin(profile, args, false).await,
+        SessionCommands::Adopt(args) => adopt_session(profile, args).await,
         SessionCommands::Archive(args) => archive_session(profile, args).await,
         SessionCommands::Unarchive(args) => unarchive_session(profile, args).await,
         SessionCommands::Restore(args) => restore_session(profile, args).await,
@@ -425,6 +431,31 @@ pub async fn run(profile: &str, command: SessionCommands) -> Result<()> {
         }
         SessionCommands::EmptyTrash => empty_trash(profile).await,
     }
+}
+
+async fn adopt_session(profile: &str, args: SessionIdArgs) -> Result<()> {
+    let storage = Storage::open_unwatched(profile)?;
+    let target = {
+        let instances = storage.load()?;
+        super::resolve_session(&args.identifier, &instances)?.clone()
+    };
+    anyhow::ensure!(
+        target.esterna,
+        "session {} is not an external herdr session",
+        target.title
+    );
+    let pane = target
+        .herdr_pane_id
+        .clone()
+        .context("external session has no herdr pane id")?;
+    let backend =
+        crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)?;
+    let _lifecycle_lock = storage
+        .acquire_instance_lifecycle_lock(&target.id)
+        .context("failed to acquire instance adoption lock")?;
+    crate::daemon::regia_import::adotta_sessione(&storage, backend, &target.id)?;
+    println!("✓ Adopted session: {} (herdr pane {pane})", target.title);
+    Ok(())
 }
 
 async fn set_pin(profile: &str, args: SessionIdArgs, pinned: bool) -> Result<()> {
@@ -1516,17 +1547,47 @@ async fn attach_session(profile: &str, args: SessionIdArgs) -> Result<()> {
 
     let inst = super::resolve_session(&args.identifier, &instances)?;
     bail_if_acp(inst, "attach")?;
-    let tmux_session = crate::tmux::Session::new(&inst.id, &inst.title)?;
+    let mut working = inst.clone();
+    working.source_profile = profile.to_string();
 
+    if let Some(handle) = working.herdr_handle() {
+        let backend =
+            crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)?;
+        match backend.attach_target(&handle)? {
+            crate::session::backend::AttachTarget::HerdrPane(pane) => {
+                anyhow::ensure!(
+                    backend
+                        .list()?
+                        .iter()
+                        .any(|session| session.handle.name == pane),
+                    "Session is not running. Start it first with: aoe session start {}",
+                    args.identifier
+                );
+                #[cfg(unix)]
+                {
+                    crate::session::backend::herdr_backend::HERDR_BACKEND.focus(&handle)?;
+                    println!("Focused herdr pane {pane}");
+                    return Ok(());
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = pane;
+                    bail!("The herdr backend needs a Unix socket and is not available on this platform");
+                }
+            }
+            crate::session::backend::AttachTarget::TmuxSession(_) => {
+                bail!("the herdr backend returned a tmux attach target")
+            }
+        }
+    }
+
+    let tmux_session = crate::tmux::Session::new(&working.id, &working.title)?;
     if !tmux_session.exists() {
         bail!(
             "Session is not running. Start it first with: aoe session start {}",
             args.identifier
         );
     }
-
-    let mut working = inst.clone();
-    working.source_profile = profile.to_string();
     supervise_attach_capture(&mut working, |_| tmux_session.attach())
 }
 

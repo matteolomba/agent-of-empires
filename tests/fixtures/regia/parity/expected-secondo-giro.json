@@ -1,0 +1,20 @@
+{
+ "azioni": [],
+ "coda": [
+  {
+   "id": "s-idle|change-uno|1.2",
+   "stato": "inviata",
+   "tentativi": 1,
+   "ultimo_esito": "inviato"
+  }
+ ],
+ "ferma_segnalata": {
+  "s-idle": false
+ },
+ "ferme": [],
+ "inviate": [],
+ "proposte": [],
+ "scadute": [],
+ "segnalazioni": [],
+ "transizioni": []
+}

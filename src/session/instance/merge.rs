@@ -101,6 +101,7 @@ impl Instance {
         self.capture_started_at = src.capture_started_at;
         self.launch_executable = src.launch_executable.clone();
         self.sandbox_launch.clone_from(&src.sandbox_launch);
+        self.herdr_pane_id.clone_from(&src.herdr_pane_id);
     }
 
     /// Same fields as `merge_post_start`. Resume-probe failure markers are

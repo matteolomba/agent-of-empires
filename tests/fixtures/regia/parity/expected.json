@@ -1,0 +1,26 @@
+{
+ "azioni": [],
+ "coda": [],
+ "ferma_segnalata": {
+  "s-blocked": false,
+  "s-done": false,
+  "s-idle": false
+ },
+ "ferme": [],
+ "inviate": [],
+ "proposte": [
+  {
+   "change": "change-uno",
+   "collisioni_alte": 1,
+   "collisioni_basse": 1,
+   "fetta": "1.2",
+   "id": "s-idle|change-uno|1.2",
+   "progetto": "alfa",
+   "sessione": "s-idle",
+   "titolo": "Seconda fetta"
+  }
+ ],
+ "scadute": [],
+ "segnalazioni": [],
+ "transizioni": []
+}

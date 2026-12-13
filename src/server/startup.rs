@@ -1439,6 +1439,13 @@ pub(crate) async fn start_server(
 
     super::systemd_reconcile::spawn(state.clone());
 
+    // Unit tests start the daemon without wanting its background automation.
+    if !cfg!(test) {
+        crate::daemon::regia_tick::spawn_regia_tick(state.clone());
+        crate::daemon::regia_import::spawn_regia_import(state.clone());
+        crate::daemon::regia_timers::spawn_regia_timers(state.clone());
+    }
+
     let maintenance_state = state.clone();
     state
         .runtime
