@@ -1,0 +1,56 @@
+{
+ "completo": true,
+ "ora": "2026-12-12T10:00:00+00:00",
+ "registro": {
+  "schema": 1,
+  "voci": [
+   {
+    "capacita": [
+     "session-backend"
+    ],
+    "change_path": "/work/alfa/openspec/changes/change-uno",
+    "decisioni_aperte": [],
+    "fette": [
+     {
+      "fatta": true,
+      "n": "1.1",
+      "titolo": "Prima fetta"
+     }
+    ],
+    "fette_bloccate": [],
+    "file": [
+     "src/alfa.rs"
+    ],
+    "id": "change-uno",
+    "progetto": "alfa",
+    "progetto_path": "/work/alfa",
+    "stato": "in corso",
+    "tasks_fatte": 1,
+    "tasks_totali": 1
+   }
+  ]
+ },
+ "sessioni": [
+  {
+   "cwd": "/work/alfa",
+   "id": "s-idle",
+   "nome": "change-uno worker",
+   "stato": "idle"
+  }
+ ],
+ "stato": {
+  "coda": [],
+  "proposte": [],
+  "rifiutate": [],
+  "sessioni": {
+   "s-idle": {
+    "cwd": "/work/alfa",
+    "da": "2026-12-12T07:00:00+00:00",
+    "ferma_segnalata": false,
+    "nome": "change-uno worker",
+    "stato": "idle"
+   }
+  },
+  "snapshot": {}
+ }
+}

@@ -3301,6 +3301,16 @@ fn plugin_command_available(
     plugin_agents_available(&[agent], login_shell, cancel, false).contains(binary)
 }
 
+/// Where an agent's installer may put its binary even though that directory
+/// is not on PATH. Only omp has such a location today.
+fn agent_binary_fallback(binary: &str) -> Option<std::path::PathBuf> {
+    if binary != "omp" {
+        return None;
+    }
+    let home = dirs::home_dir()?;
+    Some(home.join(".local").join("bin").join("omp"))
+}
+
 fn agent_available_direct(
     agent: &crate::agents::AgentDef<'_>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
@@ -3318,6 +3328,8 @@ fn agent_available_direct(
             )
             .is_some_and(|output| output.status.success());
             if found {
+                Some(true)
+            } else if agent_binary_fallback(binary).is_some_and(|path| path.exists()) {
                 Some(true)
             } else {
                 None
@@ -3345,9 +3357,12 @@ fn login_shell_probe_script(agents: &[&crate::agents::AgentDef<'_>]) -> String {
         .iter()
         .map(|agent| {
             let probe = match &agent.detection {
-                DetectionMethod::Which(binary) => {
-                    format!("which {}", shell_words::quote(binary))
-                }
+                DetectionMethod::Which(binary) => match agent_binary_fallback(binary) {
+                    // The installer can drop the binary in ~/.local/bin
+                    // without that directory being on PATH.
+                    Some(_) => format!("which {0} || test -x \"$HOME/.local/bin/{0}\"", binary),
+                    None => format!("which {}", shell_words::quote(binary)),
+                },
                 DetectionMethod::RunWithArg(binary, arg) => {
                     format!("{} {}", shell_words::quote(binary), shell_words::quote(arg))
                 }
@@ -6276,6 +6291,19 @@ mod tests {
             std::fs::read_to_string(home.path().join("probes")).unwrap(),
             "login\nversion\nwhich:claude\n"
         );
+    }
+
+    #[test]
+    fn the_login_shell_probe_falls_back_to_local_bin_for_omp() {
+        let omp = crate::plugin::bundled_agents::definition("omp").expect("bundled omp profile");
+        let script = login_shell_probe_script(&[omp]);
+        assert!(
+            script.contains("which omp || test -x \"$HOME/.local/bin/omp\""),
+            "{script}"
+        );
+        let pi = crate::agents::get_agent("pi").expect("pi profile");
+        let script = login_shell_probe_script(&[pi]);
+        assert!(!script.contains(".local/bin"), "{script}");
     }
 
     #[test]

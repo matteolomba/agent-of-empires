@@ -82,6 +82,22 @@ impl Instance {
         tmux::Session::new(&self.id, &self.title)
     }
 
+    /// Whether the herdr pane this row records is still listed by the herdr
+    /// backend. A row with no recorded pane answers `false` without touching
+    /// the socket; a backend error propagates so a launch fails loudly instead
+    /// of creating a second pane beside an unreadable one.
+    pub(crate) fn herdr_pane_is_live(&self) -> Result<bool> {
+        let Some(handle) = self.herdr_handle() else {
+            return Ok(false);
+        };
+        let backend =
+            crate::session::backend::backend_for(crate::session::backend::BackendKind::Herdr)?;
+        Ok(backend
+            .list()?
+            .iter()
+            .any(|session| session.handle == handle))
+    }
+
     pub(crate) fn tmux_env_session_name(&self) -> Option<String> {
         tmux_env_session_name_for_instance_id(&self.id)
     }

@@ -1,0 +1,21 @@
+{
+ "azioni": [],
+ "coda": [],
+ "ferma_segnalata": {
+  "s-idle": true
+ },
+ "ferme": [
+  "s-idle"
+ ],
+ "inviate": [],
+ "proposte": [],
+ "scadute": [],
+ "segnalazioni": [
+  {
+   "cwd": "/work/alfa",
+   "messaggio": "Sessione s-idle ferma in /work/alfa",
+   "sessione": "s-idle"
+  }
+ ],
+ "transizioni": []
+}

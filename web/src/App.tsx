@@ -101,6 +101,8 @@ import {
 import { isPluginPaneId, resolvePaneIcon, usePluginPanes, type PluginPane } from "./lib/pluginPanes";
 import { PluginPaneBody } from "./components/plugin/PluginPane";
 import { SuggestionsView } from "./components/SuggestionsView";
+import { RegiaBoardView } from "./components/RegiaBoardView";
+import { RegiaScanPanel } from "./components/RegiaScanPanel";
 import { PluginSessionMenu, type SessionMenuRequest } from "./components/plugin/PluginSessionMenu";
 import {
   deleteWorkspaceSessions,
@@ -572,6 +574,7 @@ function AppContent({
   const focusMode = focusSessionId !== null;
   useDashboardPresence(focusSessionId);
   const suggestionsMatch = useMatch("/suggestions");
+  const boardMatch = useMatch("/board");
   // A plugin page's split pane shows `?session=` as the routed session, docks and all.
   const activeSessionId = sessionMatch?.params.sessionId ?? (pluginPageMatch ? searchParams.get("session") : null);
   // Subscribed, so a create that ends before the list has its row re-renders the main pane.
@@ -601,7 +604,7 @@ function AppContent({
   }, [focusMode, onPluginPage, selectPluginPageSession, navigate]);
   const showSettings = settingsRootMatch !== null || settingsTabMatch !== null;
   // Settings and plugin pages take the full width, sidebar and session panels hidden.
-  const fullPageView = showSettings || pluginPageMatch !== null || suggestionsMatch !== null;
+  const fullPageView = showSettings || pluginPageMatch !== null || suggestionsMatch !== null || boardMatch !== null;
   const settingsTab = settingsTabMatch?.params.tab ?? null;
 
   const {
@@ -2754,6 +2757,19 @@ function AppContent({
         />
       );
     }
+    if (boardMatch) {
+      return (
+        <div className="flex-1 min-h-0 flex flex-col">
+          <div className="px-4 pt-3 md:px-8">
+            <button onClick={() => navigate("/")} className="text-brand-500 cursor-pointer text-sm">
+              &larr; Back
+            </button>
+          </div>
+          <RegiaScanPanel />
+          <RegiaBoardView readOnly={caps.readOnly} cityhall={caps.cityhall} />
+        </div>
+      );
+    }
     if (suggestionsMatch) {
       return (
         <div className="flex-1 min-h-0 flex flex-col">
@@ -2890,6 +2906,7 @@ function AppContent({
           }}
           onViewAllSuggestions={() => requestNavigate("/suggestions")}
           onOpenSuggestionsMarketplace={() => requestNavigate("/settings/plugins?marketplace=suggestions")}
+          onOpenBoard={() => requestNavigate("/board")}
         />
       );
     }

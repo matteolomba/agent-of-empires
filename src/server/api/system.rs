@@ -2263,6 +2263,12 @@ pub struct SystemHealthAgent {
     pub memory_bytes: Option<u64>,
     pub procs: Option<usize>,
     pub sandboxed: bool,
+    /// Minutes spanned by the newest omp session, `None` off omp or with no session.
+    pub durata_minuti: Option<u64>,
+    /// `totalTokens` summed over that session, v1's `tokeni`.
+    pub tokeni: Option<u64>,
+    /// Provider cost of that session, v1's `costo`.
+    pub costo: Option<f64>,
 }
 
 /// Host headroom plus per-agent usage, as the system-health strip reads it.
@@ -2327,6 +2333,9 @@ pub async fn system_health(State(state): State<Arc<AppState>>) -> axum::response
                 memory_bytes: a.rss_bytes,
                 procs: a.procs,
                 sandboxed: a.sandboxed,
+                durata_minuti: a.durata_minuti,
+                tokeni: a.tokeni,
+                costo: a.costo,
             })
             .collect(),
     })

@@ -5,6 +5,7 @@ pub(super) use super::AppState;
 use axum::{http::StatusCode, response::Response};
 mod acp;
 pub(crate) use acp::{submit_prompt, PromptSubmission, PromptSubmitError, PromptSubmitted};
+mod board;
 mod client_log;
 mod file_provenance;
 mod git;
@@ -19,6 +20,7 @@ pub(crate) mod plugin_settings;
 pub mod plugins;
 mod projects;
 mod queue;
+mod regia;
 mod sandbox_image;
 mod sandbox_login;
 pub(crate) mod sessions;
@@ -46,7 +48,9 @@ pub(crate) use acp::{
 };
 
 pub use queue::{queue_clear, queue_edit, queue_enqueue, queue_list, queue_remove};
+pub use regia::{approva, azioni, get_approvazioni, regia_scan, rifiuta};
 
+pub use board::{board, board_move, board_undo, progetti};
 pub use client_log::post_client_log;
 pub use git::{is_git_repo, list_branches, list_worktrees};
 pub use groups::{collapse_group, create_group, delete_group, move_group, reorder};
@@ -541,6 +545,16 @@ mod tests {
             "sessions/create.rs",
             include_str!("sessions/create.rs"),
             &["cancel_creation", "create_session", "review_creation_trust"],
+        ),
+        (
+            "regia.rs",
+            include_str!("regia.rs"),
+            &["approva", "azioni", "rifiuta"],
+        ),
+        (
+            "board.rs",
+            include_str!("board.rs"),
+            &["board_move", "board_undo"],
         ),
         (
             "sessions/delete.rs",

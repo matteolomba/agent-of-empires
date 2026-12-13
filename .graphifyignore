@@ -1,0 +1,13 @@
+target/
+.git/
+node_modules/
+dist/
+web/node_modules/
+web/dist/
+website/node_modules/
+website/dist/
+marketing/node_modules/
+tessl-plugins/node_modules/
+plugins/**/node_modules/
+*.lock
+Cargo.lock

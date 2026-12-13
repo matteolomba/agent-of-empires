@@ -238,64 +238,81 @@ async fn send_terminal_message_inner(
                 !instance.is_structured(),
                 "Session no longer has a terminal agent"
             );
-            anyhow::ensure!(
-                super::ensure::ready_agent_session(&instance)?.is_some(),
-                TerminalNotRunning
-            );
-            let session = instance.tmux_session()?;
-            // Readiness, the draft check and the keys all address this one pane.
-            let pane = match target.checked {
-                Some(pane) => pane,
-                None => session
-                    .live_pane_target_with_deadline(&crate::tmux::TmuxCommandDeadline::new())
-                    .map_err(|_| TerminalNotRunning)?,
-            };
-            // Readiness says the box is drawn rather than that it takes input, and a declared
-            // dialog can replace the ready caption, so the plugin's blocked markers are checked
-            // during both waits: a refusal must not wait out the readiness budget.
-            let blocked = instance.blocked_markers();
-            let is_declared = |screen: &str| {
-                crate::server::session_service::TerminalPromptBlocker::declared(&blocked, screen)
+            if let Some(handle) = instance.herdr_handle() {
+                // herdr owns readiness and input for its pane: the tmux capture,
+                // draft and marker checks have no herdr equivalent in the trait.
+                let backend = crate::session::backend::backend_for(
+                    crate::session::backend::BackendKind::Herdr,
+                )?;
+                backend.send_keys(
+                    &handle,
+                    &message,
+                    std::time::Duration::from_millis(instance.send_keys_enter_delay()),
+                )?;
+            } else {
+                anyhow::ensure!(
+                    super::ensure::ready_agent_session(&instance)?.is_some(),
+                    TerminalNotRunning
+                );
+                let session = instance.tmux_session()?;
+                // Readiness, the draft check and the keys all address this one pane.
+                let pane = match target.checked {
+                    Some(pane) => pane,
+                    None => session
+                        .live_pane_target_with_deadline(&crate::tmux::TmuxCommandDeadline::new())
+                        .map_err(|_| TerminalNotRunning)?,
+                };
+                // Readiness says the box is drawn rather than that it takes input, and a declared
+                // dialog can replace the ready caption, so the plugin's blocked markers are checked
+                // during both waits: a refusal must not wait out the readiness budget.
+                let blocked = instance.blocked_markers();
+                let is_declared = |screen: &str| {
+                    crate::server::session_service::TerminalPromptBlocker::declared(
+                        &blocked, screen,
+                    )
                     .is_some()
-            };
-            match session.wait_until_ready_in_unless(
-                &pane,
-                std::time::Duration::from_secs(5),
-                &instance.ready_markers(),
-                is_declared,
-            ) {
-                crate::tmux::ReadyIn::Blocked => {
-                    return Err(anyhow::Error::new(
-                        crate::server::session_service::TerminalPromptBlocker::DeclaredBlock,
-                    ))
+                };
+                match session.wait_until_ready_in_unless(
+                    &pane,
+                    std::time::Duration::from_secs(5),
+                    &instance.ready_markers(),
+                    is_declared,
+                ) {
+                    crate::tmux::ReadyIn::Blocked => {
+                        return Err(anyhow::Error::new(
+                            crate::server::session_service::TerminalPromptBlocker::DeclaredBlock,
+                        ))
+                    }
+                    crate::tmux::ReadyIn::PaneGone => {
+                        return Err(anyhow::Error::new(TerminalNotRunning))
+                    }
+                    crate::tmux::ReadyIn::Ready | crate::tmux::ReadyIn::TimedOut => {}
                 }
-                crate::tmux::ReadyIn::PaneGone => {
-                    return Err(anyhow::Error::new(TerminalNotRunning))
+                let declarations = (!blocked.is_empty()).then_some(is_declared);
+                let waited = instance.wait_for_input_line_unless(
+                    &session,
+                    &pane,
+                    target.draft_wait,
+                    declarations,
+                );
+                match waited {
+                    crate::tmux::InputLineWait::Cleared => {}
+                    crate::tmux::InputLineWait::Busy => {
+                        return Err(anyhow::Error::new(InputLineBusy))
+                    }
+                    crate::tmux::InputLineWait::Blocked => {
+                        return Err(anyhow::Error::new(
+                            crate::server::session_service::TerminalPromptBlocker::DeclaredBlock,
+                        ))
+                    }
+                    // The pane went unreadable, so nothing shows it is free of a dialog. Same
+                    // refusal the readiness wait gives a pane it cannot reach.
+                    crate::tmux::InputLineWait::Unreadable => {
+                        return Err(anyhow::Error::new(TerminalNotRunning))
+                    }
                 }
-                crate::tmux::ReadyIn::Ready | crate::tmux::ReadyIn::TimedOut => {}
+                session.send_keys_to_pane(&pane, &message, instance.send_keys_enter_delay())?;
             }
-            let declarations = (!blocked.is_empty()).then_some(is_declared);
-            let waited = instance.wait_for_input_line_unless(
-                &session,
-                &pane,
-                target.draft_wait,
-                declarations,
-            );
-            match waited {
-                crate::tmux::InputLineWait::Cleared => {}
-                crate::tmux::InputLineWait::Busy => return Err(anyhow::Error::new(InputLineBusy)),
-                crate::tmux::InputLineWait::Blocked => {
-                    return Err(anyhow::Error::new(
-                        crate::server::session_service::TerminalPromptBlocker::DeclaredBlock,
-                    ))
-                }
-                // The pane went unreadable, so nothing shows it is free of a dialog. Same
-                // refusal the readiness wait gives a pane it cannot reach.
-                crate::tmux::InputLineWait::Unreadable => {
-                    return Err(anyhow::Error::new(TerminalNotRunning))
-                }
-            }
-            session.send_keys_to_pane(&pane, &message, instance.send_keys_enter_delay())?;
             anyhow::Ok((instance, ownership))
         })
         .await
