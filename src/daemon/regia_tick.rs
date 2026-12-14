@@ -274,6 +274,13 @@ fn tick_once(
             errore = report.errore.as_deref().unwrap_or(""),
             "dispatch pass"
         );
+        for (voce, messaggio) in &report.fallite {
+            tracing::warn!(
+                target: "server.regia_tick",
+                voce = %voce,
+                "dispatch launch failed: {messaggio}"
+            );
+        }
         registra_sessioni_dispatch(profile, &report.sessioni);
     }
     if aggiornata != coda {

@@ -11,7 +11,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -87,19 +87,49 @@ pub struct HerdrClient {
 }
 
 impl HerdrClient {
-    /// Socket from `$HERDR_SOCKET_PATH`, else `$HOME/.config/herdr/herdr.sock`.
+    /// Socket from `$HERDR_SOCKET_PATH`, else the legacy
+    /// `$HOME/.config/herdr/herdr.sock` when it exists, else herdr-core's
+    /// `$XDG_RUNTIME_DIR/herdr-core/default.sock` when it exists, else the
+    /// legacy path (so the connect error names the expected location).
     pub fn from_env() -> Result<Self> {
-        let socket_path = match std::env::var_os("HERDR_SOCKET_PATH") {
-            Some(path) => PathBuf::from(path),
-            None => {
-                let home = std::env::var_os("HOME")
-                    .ok_or_else(|| anyhow!("HOME is unset and HERDR_SOCKET_PATH is not set"))?;
-                PathBuf::from(home).join(DEFAULT_SOCKET_SUBPATH)
-            }
-        };
+        let esplicito = std::env::var_os("HERDR_SOCKET_PATH");
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+        let home = std::env::var_os("HOME");
+        let socket_path = risolvi_socket(
+            esplicito.as_deref(),
+            runtime.as_deref(),
+            home.as_deref(),
+            |percorso| percorso.exists(),
+        )?;
         Ok(Self::new(socket_path))
     }
+}
 
+fn risolvi_socket(
+    esplicito: Option<&std::ffi::OsStr>,
+    runtime: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    esiste: impl Fn(&Path) -> bool,
+) -> Result<PathBuf> {
+    if let Some(path) = esplicito {
+        return Ok(PathBuf::from(path));
+    }
+    let legacy = home.map(|home| PathBuf::from(home).join(DEFAULT_SOCKET_SUBPATH));
+    if let Some(percorso) = &legacy {
+        if esiste(percorso) {
+            return Ok(percorso.clone());
+        }
+    }
+    if let Some(runtime) = runtime {
+        let core = PathBuf::from(runtime).join("herdr-core/default.sock");
+        if esiste(&core) {
+            return Ok(core);
+        }
+    }
+    legacy.ok_or_else(|| anyhow!("HOME is unset and HERDR_SOCKET_PATH is not set"))
+}
+
+impl HerdrClient {
     pub fn new(socket_path: PathBuf) -> Self {
         Self {
             socket_path,
@@ -362,6 +392,44 @@ mod tests {
             }
             requests
         })
+    }
+
+    #[test]
+    fn socket_resolution_prefers_explicit_then_legacy_then_core() {
+        use std::ffi::OsStr;
+        let home = OsStr::new("/home/test");
+        let runtime = OsStr::new("/run/user/1000");
+        let legacy = PathBuf::from("/home/test/.config/herdr/herdr.sock");
+        let core = PathBuf::from("/run/user/1000/herdr-core/default.sock");
+
+        // Explicit env wins over everything.
+        assert_eq!(
+            risolvi_socket(
+                Some(OsStr::new("/x.sock")),
+                Some(runtime),
+                Some(home),
+                |_| true
+            )
+            .unwrap(),
+            PathBuf::from("/x.sock")
+        );
+        // Legacy socket when present.
+        assert_eq!(
+            risolvi_socket(None, Some(runtime), Some(home), |p| p == legacy).unwrap(),
+            legacy
+        );
+        // herdr-core runtime socket when legacy is absent.
+        assert_eq!(
+            risolvi_socket(None, Some(runtime), Some(home), |p| p == core).unwrap(),
+            core
+        );
+        // Nothing present: legacy path, so the connect error names it.
+        assert_eq!(
+            risolvi_socket(None, Some(runtime), Some(home), |_| false).unwrap(),
+            legacy
+        );
+        // No HOME and no explicit path: an error, never a guess.
+        assert!(risolvi_socket(None, None, None, |_| false).is_err());
     }
 
     #[test]
