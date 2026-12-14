@@ -78,14 +78,19 @@ export function useRegiaBoard() {
     };
   }, [load, loadProjects, loadApprovazioni]);
 
-  /** Queues one action for a card; the click is the recorded approval. */
+  /** Queues one action for a card or a knowledge item; the click is the recorded approval. */
   const inviaAzione = useCallback(
-    async (change: string, azione: string, modello: string) => {
+    async (change: string, azione: string, modello: string, kind?: "change" | "item") => {
       if (azioneBusy) return;
       setAzioneBusy(true);
       setAzioneErrore(null);
       setAzioneOk(null);
-      const richiesta = { azione, change, ...(modello.trim() ? { modello: modello.trim() } : {}) };
+      const richiesta = {
+        azione,
+        change,
+        ...(kind === "item" ? { kind } : {}),
+        ...(modello.trim() ? { modello: modello.trim() } : {}),
+      };
       const reply = await inviaRegiaAzione(richiesta);
       if (!mounted.current) return;
       if (reply) {

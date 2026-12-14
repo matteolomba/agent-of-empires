@@ -80,6 +80,24 @@ export interface RegiaBoardState {
   storia?: RegiaSpostamento[];
 }
 
+/** One open work item of the central knowledge, from `/api/board`. */
+export interface RegiaKnowledgeItem {
+  id: string;
+  titolo: string;
+  progetto: string;
+  stato: string;
+  categoria: string;
+  testo_breve: string;
+  chiave_esterna?: string | null;
+}
+
+/** The `knowledge` section of `/api/board`: items, or the section error. */
+export interface RegiaKnowledgeSection {
+  items: RegiaKnowledgeItem[];
+  errore?: string;
+  aggiornato_il?: string;
+}
+
 /** `/api/board` body. */
 export interface RegiaBoardResponse {
   colonne: Record<RegiaColonna, RegiaCard[]>;
@@ -91,6 +109,8 @@ export interface RegiaBoardResponse {
   registro: { schema: number; voci: unknown[] };
   archiviate: RegiaArchived;
   stato: RegiaBoardState;
+  /** Absent on pre-knowledge servers. */
+  knowledge?: RegiaKnowledgeSection;
 }
 
 /** `POST /api/regia/board/move` answer. */
@@ -152,7 +172,17 @@ export const REGIA_AZIONI = [
 export interface RegiaAzioneRequest {
   azione: string;
   change: string;
+  /** Target kind; absent means an OpenSpec change. */
+  kind?: "change" | "item";
   modello?: string;
+}
+
+/** Knowledge items of one project, or every item when `progetto` is empty. */
+export function filtraKnowledgeItems(
+  items: RegiaKnowledgeItem[],
+  progetto: string,
+): RegiaKnowledgeItem[] {
+  return progetto === "" ? items : items.filter((item) => item.progetto === progetto);
 }
 
 /** The archived detail windows: all, today, last 7 days, last 30 days. */

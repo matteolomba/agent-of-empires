@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{api_error, AppState};
 use crate::cli::regia::{RegiaConfig, CONFIG_FILE};
+use crate::daemon::regia_knowledge::KnowledgeItem;
 use crate::regia::approvals::{self, ApprovalQueue, VoceCoda, APPROVAZIONI_FILE, STATO_APPROVATA};
 use crate::regia::dispatch::{self, Azione as AzioneDispatch, CAP_AZIONI};
 use crate::regia::registry::{build_registry, Registry, Voce as VoceRegistro};
@@ -166,13 +167,32 @@ pub async fn rifiuta(
     }
 }
 
+/// Target kind of `POST /api/regia/azioni`: an OpenSpec change (default,
+/// v1-compatible) or a central-knowledge item.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KindAzioni {
+    /// OpenSpec change id in the served profile's registry.
+    #[default]
+    Change,
+    /// Central-knowledge item id, resolved against the tick snapshot.
+    Item,
+}
+
+fn kind_predefinito() -> KindAzioni {
+    KindAzioni::Change
+}
+
 /// Body of `POST /api/regia/azioni`.
 #[derive(Debug, Deserialize)]
 pub struct AzioniBody {
     /// One of the four dashboard actions; serde rejects an unknown name.
     pub azione: AzioneDispatch,
-    /// OpenSpec change id, resolved against the served profile's registry.
+    /// OpenSpec change id, or knowledge item id when `kind` is `item`.
     pub change: String,
+    /// Target kind; absent means a change, as before this field existed.
+    #[serde(default = "kind_predefinito")]
+    pub kind: KindAzioni,
     /// Optional model, only honored by actions that accept one.
     #[serde(default)]
     pub modello: Option<String>,
@@ -185,6 +205,8 @@ enum ErroreAzione {
     ChangeSconosciuta(String),
     /// The same change id exists in more than one project.
     ChangeAmbigua(String),
+    /// No knowledge item in the current snapshot has this id.
+    ItemSconosciuto(String),
     /// A model starting with `-` could be read as an omp flag.
     ModelloNonValido,
     /// Anything else (registry, queue or storage failure).
@@ -196,6 +218,7 @@ impl fmt::Display for ErroreAzione {
         match self {
             Self::ChangeSconosciuta(change) => write!(f, "change sconosciuta: {change}"),
             Self::ChangeAmbigua(change) => write!(f, "change ambigua: {change}"),
+            Self::ItemSconosciuto(id) => write!(f, "item knowledge sconosciuto: {id}"),
             Self::ModelloNonValido => write!(f, "modello non valido"),
             Self::Altro(error) => write!(f, "{error:#}"),
         }
@@ -335,33 +358,104 @@ fn costruisci_voce(
     })
 }
 
+/// Resolves one knowledge item id against the tick snapshot.
+fn risolvi_item<'a>(
+    items: &'a [KnowledgeItem],
+    id: &str,
+) -> Result<&'a KnowledgeItem, ErroreAzione> {
+    items
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| ErroreAzione::ItemSconosciuto(id.to_string()))
+}
+
+/// Builds the approved queue entry of one action on a knowledge item. The
+/// item id travels in `change` (the queue has no kind field) and in the
+/// prompt text, so the dispatched session file carries it; the project is
+/// the item's project, which the tick resolves to a registered root when
+/// one bears that name.
+fn costruisci_voce_item(
+    azione: AzioneDispatch,
+    item: &KnowledgeItem,
+    sessione: &str,
+    modello: Option<String>,
+) -> Result<VoceCoda, ErroreAzione> {
+    let base = dispatch::prompt_azione(azione, &item.titolo, &item.progetto)?;
+    Ok(VoceCoda {
+        id: id_azione(sessione, &item.id),
+        sessione: sessione.to_string(),
+        progetto: item.progetto.clone(),
+        change: item.id.clone(),
+        fetta: "-".to_string(),
+        titolo: azione.titolo().to_string(),
+        collisioni_basse: 0,
+        collisioni_alte: 0,
+        testo: format!("{base}\nItem knowledge: {} (id {})", item.titolo, item.id),
+        modello: modello.unwrap_or_default(),
+        stato: STATO_APPROVATA.to_string(),
+        approvata_il: approvals::now_utc_iso8601(),
+        tentativi: 0,
+        ultimo_esito: String::new(),
+    })
+}
+
 /// Builds and queues one approved web action.
 fn accoda_dal_web(
     path: &Path,
     profile: &str,
     body: AzioniBody,
+    items_knowledge: &[KnowledgeItem],
 ) -> Result<EsitoAzioni, ErroreAzione> {
     let radici = super::board::project_roots(profile)?;
     let registro = build_registry(&radici);
-    let voce_registro = risolvi_change(&registro, &body.change)?;
+
+    // The target decides the prompt and the project root used for the
+    // default session; a knowledge item has no registry entry, so its root
+    // is the first registered project bearing the item's project name.
+    enum Bersaglio {
+        Change(VoceRegistro),
+        Item(KnowledgeItem),
+    }
+    let (bersaglio, progetto_path) = match body.kind {
+        KindAzioni::Change => {
+            let voce_registro = risolvi_change(&registro, &body.change)?.clone();
+            let progetto_path = voce_registro.progetto_path.clone();
+            (Bersaglio::Change(voce_registro), Some(progetto_path))
+        }
+        KindAzioni::Item => {
+            let item = risolvi_item(items_knowledge, &body.change)?.clone();
+            let progetto_path = registro
+                .voci
+                .iter()
+                .find(|voce| voce.progetto == item.progetto)
+                .map(|voce| voce.progetto_path.clone());
+            (Bersaglio::Item(item), progetto_path)
+        }
+    };
 
     let istanze = Storage::open_unwatched(profile)
         .and_then(|storage| storage.load_instances_readonly())
         .unwrap_or_default();
-    let sessione = sessione_predefinita(&istanze, &voce_registro.progetto_path);
+    let sessione = progetto_path
+        .as_deref()
+        .and_then(|percorso| sessione_predefinita(&istanze, percorso));
     let modello = scegli_modello(
         body.azione,
         body.modello.as_deref(),
         sessione.and_then(|istanza| istanza.agent_model.as_deref()),
         modello_configurato().as_deref(),
     )?;
-    let voce = costruisci_voce(
-        body.azione,
-        &body.change,
-        voce_registro,
-        sessione.map(|istanza| istanza.id.as_str()).unwrap_or("web"),
-        modello,
-    )?;
+    let sessione_id = sessione.map(|istanza| istanza.id.as_str()).unwrap_or("web");
+    let voce = match &bersaglio {
+        Bersaglio::Change(voce_registro) => costruisci_voce(
+            body.azione,
+            &body.change,
+            voce_registro,
+            sessione_id,
+            modello,
+        )?,
+        Bersaglio::Item(item) => costruisci_voce_item(body.azione, item, sessione_id, modello)?,
+    };
 
     let mut coda = load_or_default(path)?;
     if !coda.accoda_azione(voce.clone(), CAP_AZIONI) {
@@ -379,7 +473,13 @@ async fn esegui_azione(state: &AppState, body: AzioniBody) -> Result<EsitoAzioni
         .await
         .map_err(|error| ErroreAzione::Altro(error.into()))?
         .map_err(ErroreAzione::Altro)?;
-    tokio::task::spawn_blocking(move || accoda_dal_web(&path, &profile, body))
+    let items_knowledge = state
+        .regia_knowledge
+        .read()
+        .unwrap_or_else(|veleno| veleno.into_inner())
+        .items
+        .clone();
+    tokio::task::spawn_blocking(move || accoda_dal_web(&path, &profile, body, &items_knowledge))
         .await
         .map_err(|error| ErroreAzione::Altro(error.into()))?
 }
@@ -418,6 +518,14 @@ pub async fn azioni(
                 StatusCode::BAD_REQUEST,
                 "change_ambigua",
                 "The change id exists in more than one project",
+            )
+        }
+        Err(ErroreAzione::ItemSconosciuto(id)) => {
+            tracing::debug!(target: "server.runtime", %id, "web action for an unknown knowledge item");
+            failed(
+                StatusCode::NOT_FOUND,
+                "item_sconosciuto",
+                "The knowledge item is not in the current snapshot",
             )
         }
         Err(ErroreAzione::ModelloNonValido) => failed(
@@ -776,6 +884,47 @@ mod tests {
     }
 
     #[test]
+    fn kind_defaults_to_change_and_item_parses() {
+        let senza_kind: AzioniBody =
+            serde_json::from_value(serde_json::json!({"azione": "bug", "change": "c"})).unwrap();
+        assert_eq!(senza_kind.kind, KindAzioni::Change);
+        let con_item: AzioniBody = serde_json::from_value(
+            serde_json::json!({"azione": "bug", "change": "uuid", "kind": "item"}),
+        )
+        .unwrap();
+        assert_eq!(con_item.kind, KindAzioni::Item);
+        let kind_strano = serde_json::json!({"azione": "bug", "change": "c", "kind": "altro"});
+        assert!(serde_json::from_value::<AzioniBody>(kind_strano).is_err());
+    }
+
+    fn item_prova(id: &str) -> KnowledgeItem {
+        KnowledgeItem {
+            id: id.to_string(),
+            titolo: "Open".to_string(),
+            progetto: "ambiente-docs".to_string(),
+            stato: "aperto".to_string(),
+            categoria: "issue".to_string(),
+            testo_breve: "I-01".to_string(),
+            chiave_esterna: None,
+        }
+    }
+
+    #[test]
+    fn an_item_action_builds_a_voice_carrying_the_item_id() {
+        let item = item_prova("uuid-item-1");
+        let voce = costruisci_voce_item(AzioneDispatch::Revisione, &item, "web", None).unwrap();
+        assert_eq!(voce.change, "uuid-item-1");
+        assert_eq!(voce.progetto, "ambiente-docs");
+        assert_eq!(voce.fetta, "-");
+        assert!(voce.testo.contains("uuid-item-1"));
+        assert!(voce.testo.contains("procedura `revisione`"));
+        assert!(matches!(
+            risolvi_item(std::slice::from_ref(&item), "manca"),
+            Err(ErroreAzione::ItemSconosciuto(_))
+        ));
+    }
+
+    #[test]
     fn an_unknown_change_is_a_typed_error() {
         let registro = Registry {
             schema: crate::regia::registry::SCHEMA,
@@ -797,6 +946,7 @@ mod tests {
         let body = AzioniBody {
             azione: AzioneDispatch::Miglioramenti,
             change: "c1".to_string(),
+            kind: KindAzioni::Change,
             modello: None,
         };
         let response = azioni(State(state), Ok(Json(body))).await;
