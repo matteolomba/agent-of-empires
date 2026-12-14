@@ -28,7 +28,9 @@ use crate::daemon::regia_dispatch::{Destinazione, HerdrAvvia};
 use crate::daemon::regia_knowledge::{elementi_aperti, filtro_sorgente, ClientBrain, NotaEsito};
 use crate::regia::approvals::{self, ApprovalQueue, VoceCoda, APPROVAZIONI_FILE, STORIA_MAX};
 use crate::regia::board_state::{BoardState, STATO_FILE};
-use crate::regia::dispatch::{self, Avvia, ContestoDispatch, ContestoVoce, DispatchReport};
+use crate::regia::dispatch::{
+    self, Avvia, ContestoDispatch, ContestoVoce, DispatchReport, RiferimentoContesto,
+};
 use crate::regia::registry::{build_registry, voce_del_progetto, Registry};
 use crate::regia::supervisor::{
     self, EsitoTick, InputTick, Istante, Sessione, SessioneRicordata, StatoSessione, StatoTick,
@@ -180,7 +182,7 @@ async fn contesti_per_voci(
             Some(titolo) => (titolo.clone(), titolo.clone()),
             None => (voce.change.clone(), String::new()),
         };
-        let riferimenti = match client.contesto(&voce.progetto, &soggetto).await {
+        let mut riferimenti = match client.contesto(&voce.progetto, &soggetto).await {
             Ok(riferimenti) => riferimenti,
             Err(error) => {
                 tracing::warn!(
@@ -192,6 +194,22 @@ async fn contesti_per_voci(
                 Vec::new()
             }
         };
+        // The item itself leads the block: the prompt template names it by
+        // title, so its id travels here.
+        if !etichetta.is_empty()
+            && !riferimenti
+                .iter()
+                .any(|riferimento| riferimento.id == voce.change)
+        {
+            riferimenti.insert(
+                0,
+                RiferimentoContesto {
+                    id: voce.change.clone(),
+                    titolo: etichetta.clone(),
+                    fonte: "knowledge".to_string(),
+                },
+            );
+        }
         contesti.insert(
             voce.id.clone(),
             ContestoVoce {
