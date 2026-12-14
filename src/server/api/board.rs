@@ -15,8 +15,10 @@
 //! - `per_stato` keeps the v1 counts but is sorted by state name.
 //!
 //! Extra keys, not in v1: `registro` and `archiviate` carry the raw registry and
-//! archived-change documents so a client does not have to re-derive them, and
-//! `stato` carries the manual moves and their undo history.
+//! archived-change documents so a client does not have to re-derive them,
+//! `stato` carries the manual moves and their undo history, and `knowledge`
+//! carries the central-knowledge source items (or the section error) so the
+//! OpenSpec columns stay untouched when that source is down.
 //!
 //! Manual moves persist in [`BoardState`] and are applied by [`board`]; the
 //! `?progetto=` query narrows the card columns only. `POST
@@ -36,6 +38,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use super::{api_error, AppState};
+use crate::daemon::regia_knowledge::SnapshotKnowledge;
 use crate::regia::board_state::{self, BoardState, Colonna, STATO_FILE};
 use crate::regia::registry::{build_registry, scan_archived, Archived, Registry, Stato, Voce};
 
@@ -130,6 +133,8 @@ pub struct BoardResponse {
     pub archiviate: Archived,
     /// Manual moves and their undo history.
     pub stato: BoardState,
+    /// Central-knowledge source section, refreshed by the supervisor tick.
+    pub knowledge: SnapshotKnowledge,
 }
 
 impl BoardResponse {
@@ -167,6 +172,7 @@ impl BoardResponse {
             registro: registry,
             archiviate,
             stato,
+            knowledge: SnapshotKnowledge::default(),
         }
     }
 }
@@ -286,14 +292,21 @@ async fn scan_board(state: &AppState, progetto: Option<String>) -> anyhow::Resul
             Ok((project_roots(profile)?, stato_path(profile)?))
         })
         .await??;
+    let knowledge = state
+        .regia_knowledge
+        .read()
+        .unwrap_or_else(|veleno| veleno.into_inner())
+        .clone();
     tokio::task::spawn_blocking(move || {
         let stato = BoardState::load_or_default(&path)?;
-        Ok(BoardResponse::from_parts_with_state(
+        let mut body = BoardResponse::from_parts_with_state(
             build_registry(&roots),
             scan_archived(&roots, None),
             stato,
             progetto.as_deref(),
-        ))
+        );
+        body.knowledge = knowledge;
+        Ok(body)
     })
     .await?
 }
@@ -679,6 +692,48 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("sconosciuta"));
+    }
+
+    #[test]
+    fn knowledge_section_coexists_with_change_columns_and_errors() {
+        use crate::daemon::regia_knowledge::KnowledgeItem;
+
+        let registry = Registry {
+            schema: 1,
+            voci: vec![voce(
+                "alpha",
+                "one",
+                Stato::Pianificato,
+                vec![fetta("1.1", false)],
+            )],
+        };
+        let mut body = BoardResponse::from_parts(registry, archived(0));
+        body.knowledge = SnapshotKnowledge {
+            items: vec![KnowledgeItem {
+                id: "2c7fc702-11f1-4eb0-98e6-76c548fc2056".to_string(),
+                titolo: "Open".to_string(),
+                progetto: "ambiente-docs".to_string(),
+                stato: "aperto".to_string(),
+                categoria: "issue".to_string(),
+                testo_breve: "I-01".to_string(),
+                chiave_esterna: Some("ambiente-docs/context/ISSUES.md#open".to_string()),
+            }],
+            errore: Some("brain-mcp gateway answered HTTP 502".to_string()),
+            aggiornato_il: Some("2026-12-14T00:00:00Z".to_string()),
+        };
+
+        // The OpenSpec columns are exactly as if the section were absent.
+        assert_eq!(body.totali, 1);
+        assert_eq!(body.colonne.pianificato.len(), 1);
+        assert_eq!(body.colonne.pianificato[0].change, "one");
+
+        let valore = serde_json::to_value(&body).unwrap();
+        assert_eq!(valore["knowledge"]["items"][0]["titolo"], "Open");
+        assert_eq!(valore["knowledge"]["items"][0]["progetto"], "ambiente-docs");
+        assert_eq!(
+            valore["knowledge"]["errore"],
+            "brain-mcp gateway answered HTTP 502"
+        );
     }
 
     #[test]

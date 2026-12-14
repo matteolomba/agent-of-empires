@@ -1209,6 +1209,7 @@ pub(crate) async fn start_server(
         allowed_hosts,
         allowed_origins,
         instance_locks,
+        regia_knowledge: Arc::new(std::sync::RwLock::new(Default::default())),
         idempotency_locks,
         create_progress: Default::default(),
         list_sessions_resolver_misses: std::sync::atomic::AtomicUsize::new(0),

@@ -19,6 +19,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
@@ -45,8 +46,39 @@ const BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// Maximum length of the short text carried by a mapped item.
 const TESTO_BREVE_MAX: usize = 240;
 
+/// Category read as the board work source.
+pub const CATEGORIA_SORGENTE: &str = "issue";
+/// Page size of the board source read.
+pub const LIMITE_SORGENTE: u32 = 50;
+/// Titles of closed-section documents, excluded from the open items. The
+/// knowledge imports whole `ISSUES.md` sections as single documents, so a
+/// closed section arrives as one document titled like these.
+const TITOLI_CHIUSI: &[&str] = &[
+    "chiusi di recente",
+    "chiuso",
+    "chiusi",
+    "done",
+    "fatto",
+    "fatti",
+    "completato",
+    "completati",
+];
+
+/// Filter of the board source read: every `issue` document, newest page
+/// first as the gateway returns it. The empty query is the gateway browse
+/// mode (verified live against the proxy).
+pub fn filtro_sorgente() -> FiltroRicerca {
+    FiltroRicerca {
+        query: String::new(),
+        categoria: Some(CATEGORIA_SORGENTE.to_string()),
+        campo_stato: None,
+        progetto: None,
+        limite: LIMITE_SORGENTE,
+    }
+}
+
 /// One open work item of the central knowledge, as the board needs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KnowledgeItem {
     /// Stable document id in the knowledge base.
     pub id: String,
@@ -64,6 +96,58 @@ pub struct KnowledgeItem {
     pub testo_breve: String,
     /// External stable key when the document carries one.
     pub chiave_esterna: Option<String>,
+}
+
+/// Snapshot of the knowledge source served in `/api/board`: the last
+/// successful refresh, or the section error when the source is down. Items
+/// are kept from the last success so a transient outage does not blank the
+/// board.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SnapshotKnowledge {
+    /// Open items of the last successful read, sorted by project and title.
+    #[serde(default)]
+    pub items: Vec<KnowledgeItem>,
+    /// Section error message when the last refresh failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errore: Option<String>,
+    /// ISO instant of the last successful refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aggiornato_il: Option<String>,
+}
+
+/// Keeps only the open items of a source read and normalizes their state:
+/// documents closed by field or by closed-section title are dropped, and a
+/// classification-only state (`classificato` and peers) reads as `aperto`,
+/// which is what an `issue` document in the source is.
+pub fn elementi_aperti(items: Vec<KnowledgeItem>) -> Vec<KnowledgeItem> {
+    let mut aperti: Vec<KnowledgeItem> = items
+        .into_iter()
+        .filter(|item| !chiuso(item))
+        .map(|mut item| {
+            if matches!(
+                item.stato.as_str(),
+                "" | "da_classificare" | "classificato" | "in_review"
+            ) {
+                item.stato = "aperto".to_string();
+            }
+            item
+        })
+        .collect();
+    aperti.sort_by(|a, b| {
+        a.progetto
+            .to_lowercase()
+            .cmp(&b.progetto.to_lowercase())
+            .then_with(|| a.titolo.to_lowercase().cmp(&b.titolo.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    aperti
+}
+
+/// Whether an item is closed: by its work-state field, or by the title of
+/// the closed section it was imported from.
+fn chiuso(item: &KnowledgeItem) -> bool {
+    item.stato.eq_ignore_ascii_case("chiuso")
+        || TITOLI_CHIUSI.contains(&item.titolo.trim().to_lowercase().as_str())
 }
 
 /// Search filter of one `knowledge_search` call.
@@ -831,6 +915,49 @@ mod tests {
         assert!(backoff(2, base) >= Duration::from_millis(500));
         assert!(backoff(3, base) >= Duration::from_millis(1000));
         assert!(backoff(9, base) <= BACKOFF_MAX + Duration::from_millis(100));
+    }
+
+    fn item_prova(id: &str, titolo: &str, progetto: &str, stato: &str) -> KnowledgeItem {
+        KnowledgeItem {
+            id: id.to_string(),
+            titolo: titolo.to_string(),
+            progetto: progetto.to_string(),
+            stato: stato.to_string(),
+            categoria: "issue".to_string(),
+            testo_breve: String::new(),
+            chiave_esterna: None,
+        }
+    }
+
+    #[test]
+    fn gli_elementi_aperti_escludono_i_chiusi_e_normalizzano_lo_stato() {
+        let items = vec![
+            item_prova("1", "Open", "ambiente-docs", "classificato"),
+            item_prova("2", "Chiusi di recente", "rusty-teams-docs", "classificato"),
+            item_prova("3", "Vecchio lavoro", "ambiente-docs", "chiuso"),
+            item_prova("4", "Da fare", "second-brain", "in_corso"),
+        ];
+        let aperti = elementi_aperti(items);
+        let ids: Vec<&str> = aperti.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["1", "4"]);
+        assert_eq!(aperti[0].stato, "aperto");
+        assert_eq!(aperti[1].stato, "in_corso");
+    }
+
+    #[test]
+    fn lo_snapshot_serializza_items_ed_errore_di_sezione() {
+        let snapshot = SnapshotKnowledge {
+            items: vec![item_prova("1", "Open", "ambiente-docs", "aperto")],
+            errore: Some("brain-mcp gateway answered HTTP 502".into()),
+            aggiornato_il: None,
+        };
+        let valore = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(valore["items"][0]["titolo"], "Open");
+        assert_eq!(valore["errore"], "brain-mcp gateway answered HTTP 502");
+        assert!(valore.get("aggiornato_il").is_none());
+        let vuoto = serde_json::to_value(SnapshotKnowledge::default()).unwrap();
+        assert_eq!(vuoto["items"], json!([]));
+        assert!(vuoto.get("errore").is_none());
     }
 
     #[test]

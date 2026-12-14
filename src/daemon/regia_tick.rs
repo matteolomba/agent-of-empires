@@ -25,6 +25,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 use crate::daemon::regia_dispatch::{Destinazione, HerdrAvvia};
+use crate::daemon::regia_knowledge::{elementi_aperti, filtro_sorgente, ClientBrain};
 use crate::regia::approvals::{self, ApprovalQueue, APPROVAZIONI_FILE, STORIA_MAX};
 use crate::regia::dispatch::{self, Avvia, ContestoDispatch, DispatchReport};
 use crate::regia::registry::{build_registry, Registry};
@@ -37,6 +38,11 @@ use crate::session::{projects, Status, Storage};
 
 /// Cadence of the supervisor tick, matching regia v1.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Supervisor ticks between two knowledge-source refreshes (about a minute
+/// at [`TICK_INTERVAL`]); the board snapshot is served from cache between
+/// refreshes.
+pub const TICK_KNOWLEDGE_OGNI: u64 = 4;
 
 /// Spawns the supervisor tick on the current runtime.
 ///
@@ -52,11 +58,21 @@ async fn run_regia_tick(state: Arc<AppState>, shutdown: CancellationToken) {
     let mut interval = tokio::time::interval(TICK_INTERVAL);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut ricordate: BTreeMap<String, SessioneRicordata> = BTreeMap::new();
+    // Built once: the token is read at daemon start, so rotating it needs a
+    // restart. `None` disables the knowledge section only.
+    let knowledge_client = ClientBrain::lettura_da_env();
+    let mut giro_knowledge: u64 = 0;
     loop {
         tokio::select! {
             biased;
             _ = shutdown.cancelled() => break,
             _ = interval.tick() => {
+                if let Some(client) = &knowledge_client {
+                    giro_knowledge += 1;
+                    if giro_knowledge % TICK_KNOWLEDGE_OGNI == 1 {
+                        aggiorna_snapshot_knowledge(&state, client).await;
+                    }
+                }
                 let profile = state.served_profile().to_string();
                 let lavoro = state.clone();
                 let precedente = ricordate.clone();
@@ -78,6 +94,32 @@ async fn run_regia_tick(state: Arc<AppState>, shutdown: CancellationToken) {
                     ),
                 }
             }
+        }
+    }
+}
+
+/// Refreshes the knowledge snapshot served by `/api/board`. A failed read
+/// keeps the last items and records the section error; it never fails the
+/// tick.
+async fn aggiorna_snapshot_knowledge(state: &AppState, client: &ClientBrain) {
+    let esito = client.cerca(&filtro_sorgente()).await;
+    let mut snapshot = state
+        .regia_knowledge
+        .write()
+        .unwrap_or_else(|veleno| veleno.into_inner());
+    match esito {
+        Ok(items) => {
+            snapshot.items = elementi_aperti(items);
+            snapshot.errore = None;
+            snapshot.aggiornato_il = Some(approvals::now_utc_iso8601());
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "server.regia_tick",
+                %error,
+                "knowledge source refresh failed; board section degraded"
+            );
+            snapshot.errore = Some(error.to_string());
         }
     }
 }

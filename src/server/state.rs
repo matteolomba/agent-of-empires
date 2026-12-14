@@ -214,6 +214,11 @@ pub struct AppState {
     /// first use and live for the lifetime of the process; there are only
     /// as many as the user has sessions.
     pub instance_locks: Arc<RwLock<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Last knowledge-source snapshot for the regia board, refreshed by the
+    /// supervisor tick. A synchronous lock: sections are tiny and readers
+    /// never await while holding it.
+    pub(crate) regia_knowledge:
+        Arc<std::sync::RwLock<crate::daemon::regia_knowledge::SnapshotKnowledge>>,
     /// Per-`idempotency_key` mutex serializing `POST /api/sessions` create
     /// requests that share a key, so two concurrent retries with the same
     /// key can't both scan-miss the existing-instance check and both create
