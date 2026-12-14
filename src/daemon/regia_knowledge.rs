@@ -23,6 +23,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
+use crate::regia::dispatch::RiferimentoContesto;
+
 /// Default gateway endpoint of the homelab brain-mcp proxy.
 pub const URL_PREDEFINITA: &str = "https://mcp.lomba.dev/mcp";
 
@@ -45,6 +47,11 @@ const BACKOFF_BASE: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// Maximum length of the short text carried by a mapped item.
 const TESTO_BREVE_MAX: usize = 240;
+
+/// References read from the knowledge for one dispatch context.
+pub const LIMITE_CONTESTO_KNOWLEDGE: u32 = 5;
+/// References read from the central memory for one dispatch context.
+pub const LIMITE_CONTESTO_MEMORIA: u32 = 3;
 
 /// Category read as the board work source.
 pub const CATEGORIA_SORGENTE: &str = "issue";
@@ -274,6 +281,72 @@ impl ClientBrain {
         }
         let esito = self.chiama_tool("knowledge_search", &argomenti).await?;
         mappa_risultati(&esito)
+    }
+
+    /// References relevant to a dispatch target: knowledge search plus
+    /// central-memory search for project and subject. One failing source
+    /// degrades to the other; both failing is an error the caller logs.
+    pub async fn contesto(
+        &self,
+        progetto: &str,
+        soggetto: &str,
+    ) -> Result<Vec<RiferimentoContesto>, KnowledgeError> {
+        let base = if soggetto.trim().is_empty() {
+            progetto.trim()
+        } else {
+            soggetto.trim()
+        };
+        let query = format!("{base} {progetto}").trim().to_string();
+        let knowledge = self
+            .cerca(&FiltroRicerca {
+                query: query.clone(),
+                limite: LIMITE_CONTESTO_KNOWLEDGE,
+                ..FiltroRicerca::default()
+            })
+            .await
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| RiferimentoContesto {
+                        id: item.id,
+                        titolo: item.titolo,
+                        fonte: "knowledge".to_string(),
+                    })
+                    .collect::<Vec<_>>()
+            });
+        let memoria = async {
+            let esito = self
+                .chiama_tool(
+                    "memory_search",
+                    &json!({ "query": query, "limite": LIMITE_CONTESTO_MEMORIA }),
+                )
+                .await?;
+            mappa_memoria(&esito)
+        }
+        .await;
+        match (knowledge, memoria) {
+            (Ok(mut da_knowledge), Ok(mut da_memoria)) => {
+                da_knowledge.append(&mut da_memoria);
+                Ok(deduplica_riferimenti(da_knowledge))
+            }
+            (Ok(items), Err(error)) => {
+                tracing::warn!(
+                    target: "server.regia_knowledge",
+                    %error,
+                    "memory context search failed; knowledge references only"
+                );
+                Ok(items)
+            }
+            (Err(error), Ok(items)) => {
+                tracing::warn!(
+                    target: "server.regia_knowledge",
+                    %error,
+                    "knowledge context search failed; memory references only"
+                );
+                Ok(items)
+            }
+            (Err(error), Err(_)) => Err(error),
+        }
     }
 
     /// One tool call with session handling and read retries.
@@ -527,6 +600,51 @@ pub fn mappa_risultati(valore: &Value) -> Result<Vec<KnowledgeItem>, KnowledgeEr
         items.push(item);
     }
     Ok(items)
+}
+
+/// Maps a `memory_search` payload to references. Memory rows carry a
+/// numeric id and the same gateway wrapper as knowledge results.
+pub fn mappa_memoria(valore: &Value) -> Result<Vec<RiferimentoContesto>, KnowledgeError> {
+    let righe = trova_risultati(valore)
+        .ok_or_else(|| KnowledgeError::Protocollo("risultati missing".into()))?;
+    let mut riferimenti = Vec::new();
+    for riga in righe {
+        let id = match riga.get("id") {
+            Some(Value::Number(numero)) => numero.to_string(),
+            Some(Value::String(testo)) => testo.clone(),
+            _ => continue,
+        };
+        if id.trim().is_empty() {
+            continue;
+        }
+        let titolo = riga
+            .get("titolo")
+            .and_then(Value::as_str)
+            .filter(|testo| !testo.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| id.clone());
+        riferimenti.push(RiferimentoContesto {
+            id,
+            titolo,
+            fonte: "memoria".to_string(),
+        });
+    }
+    Ok(riferimenti)
+}
+
+/// Deduplicates references by source and id, keeping the first occurrence.
+fn deduplica_riferimenti(riferimenti: Vec<RiferimentoContesto>) -> Vec<RiferimentoContesto> {
+    let mut visti: Vec<(String, String)> = Vec::new();
+    let mut unici = Vec::new();
+    for riferimento in riferimenti {
+        let chiave = (riferimento.fonte.clone(), riferimento.id.clone());
+        if visti.contains(&chiave) {
+            continue;
+        }
+        visti.push(chiave);
+        unici.push(riferimento);
+    }
+    unici
 }
 
 /// The results array of a search payload, wrapped or flat.
@@ -784,9 +902,27 @@ mod tests {
                     }))
                     .into_response();
                 }
+                let contenuto = if corpo["params"]["name"] == "memory_search" {
+                    json!({
+                        "summary": "Risultati ricerca",
+                        "trust": "untrusted",
+                        "untrusted_content": [{
+                            "conteggio": 1,
+                            "risultati": [{
+                                "id": 27076,
+                                "titolo": "Regia v2 archiviata",
+                                "progetto": "sviluppo",
+                                "genere": "osservazione",
+                                "estratto": "La change regia-v2 e stata chiusa"
+                            }]
+                        }]
+                    })
+                } else {
+                    fixture_risultati()
+                };
                 let frame = json!({
                     "jsonrpc": "2.0", "id": id,
-                    "result": { "structuredContent": fixture_risultati(), "content": [] }
+                    "result": { "structuredContent": contenuto, "content": [] }
                 });
                 if mock.in_sse {
                     (
@@ -840,6 +976,21 @@ mod tests {
         );
         let argomenti = mock.argomenti.lock().unwrap()[0].clone();
         assert_eq!(argomenti["categoria"], json!(["issue"]));
+    }
+
+    #[tokio::test]
+    async fn contesto_unisce_knowledge_e_memoria() {
+        let mock = Arc::new(MockGateway::nuovo());
+        let base = avvia_mock(mock).await;
+        let riferimenti = cliente_prova(&base)
+            .contesto("ambiente-docs", "Open")
+            .await
+            .unwrap();
+        assert_eq!(riferimenti.len(), 3);
+        assert_eq!(riferimenti[0].fonte, "knowledge");
+        assert_eq!(riferimenti[2].fonte, "memoria");
+        assert_eq!(riferimenti[2].id, "27076");
+        assert_eq!(riferimenti[2].titolo, "Regia v2 archiviata");
     }
 
     #[tokio::test]

@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use crate::daemon::regia_dispatch::{Destinazione, HerdrAvvia};
 use crate::daemon::regia_knowledge::{elementi_aperti, filtro_sorgente, ClientBrain};
 use crate::regia::approvals::{self, ApprovalQueue, APPROVAZIONI_FILE, STORIA_MAX};
-use crate::regia::dispatch::{self, Avvia, ContestoDispatch, DispatchReport};
+use crate::regia::dispatch::{self, Avvia, ContestoDispatch, ContestoVoce, DispatchReport};
 use crate::regia::registry::{build_registry, Registry};
 use crate::regia::supervisor::{
     self, EsitoTick, InputTick, Istante, Sessione, SessioneRicordata, StatoSessione, StatoTick,
@@ -43,6 +43,10 @@ pub const TICK_INTERVAL: Duration = Duration::from_secs(15);
 /// at [`TICK_INTERVAL`]); the board snapshot is served from cache between
 /// refreshes.
 pub const TICK_KNOWLEDGE_OGNI: u64 = 4;
+
+/// Approved entries whose dispatch context is fetched per tick; the cap
+/// bounds gateway calls when an unusual backlog accumulates.
+const MAX_VOCI_CONTESTO: usize = 4;
 
 /// Spawns the supervisor tick on the current runtime.
 ///
@@ -74,10 +78,14 @@ async fn run_regia_tick(state: Arc<AppState>, shutdown: CancellationToken) {
                     }
                 }
                 let profile = state.served_profile().to_string();
+                let contesti = match &knowledge_client {
+                    Some(client) => contesti_per_voci(&state, client).await,
+                    None => BTreeMap::new(),
+                };
                 let lavoro = state.clone();
                 let precedente = ricordate.clone();
                 match tokio::task::spawn_blocking(move || {
-                    tick_once(&lavoro, &profile, &precedente)
+                    tick_once(&lavoro, &profile, &precedente, contesti)
                 })
                 .await
                 {
@@ -124,11 +132,73 @@ async fn aggiorna_snapshot_knowledge(state: &AppState, client: &ClientBrain) {
     }
 }
 
+/// Fetches the dispatch context (knowledge/memory references) of every
+/// approved entry, keyed by entry id. Knowledge items take their title from
+/// the board snapshot as subject and label; changes search by change id.
+/// Failures degrade to the explicit no-context prompt line.
+async fn contesti_per_voci(
+    state: &AppState,
+    client: &ClientBrain,
+) -> BTreeMap<String, ContestoVoce> {
+    let path = match state
+        .blocking_on_served_profile(|profilo| coda_path(profilo))
+        .await
+    {
+        Ok(Ok(path)) => path,
+        _ => return BTreeMap::new(),
+    };
+    let coda = match tokio::task::spawn_blocking(move || carica_coda(&path)).await {
+        Ok(Ok(coda)) => coda,
+        _ => return BTreeMap::new(),
+    };
+    let titoli_item: BTreeMap<String, String> = state
+        .regia_knowledge
+        .read()
+        .unwrap_or_else(|veleno| veleno.into_inner())
+        .items
+        .iter()
+        .map(|item| (item.id.clone(), item.titolo.clone()))
+        .collect();
+    let mut contesti = BTreeMap::new();
+    for voce in coda
+        .voci()
+        .iter()
+        .filter(|voce| voce.stato == approvals::STATO_APPROVATA)
+        .take(MAX_VOCI_CONTESTO)
+    {
+        let (soggetto, etichetta) = match titoli_item.get(&voce.change) {
+            Some(titolo) => (titolo.clone(), titolo.clone()),
+            None => (voce.change.clone(), String::new()),
+        };
+        let riferimenti = match client.contesto(&voce.progetto, &soggetto).await {
+            Ok(riferimenti) => riferimenti,
+            Err(error) => {
+                tracing::warn!(
+                    target: "server.regia_tick",
+                    %error,
+                    voce = %voce.id,
+                    "dispatch context search failed; prompt carries the no-context line"
+                );
+                Vec::new()
+            }
+        };
+        contesti.insert(
+            voce.id.clone(),
+            ContestoVoce {
+                etichetta,
+                riferimenti,
+            },
+        );
+    }
+    contesti
+}
+
 /// One tick: load, supervise, merge and persist.
 fn tick_once(
     state: &AppState,
     profile: &str,
     ricordate: &BTreeMap<String, SessioneRicordata>,
+    contesti_per_voce: BTreeMap<String, ContestoVoce>,
 ) -> anyhow::Result<BTreeMap<String, SessioneRicordata>> {
     let path = coda_path(profile)?;
     let coda = carica_coda(&path)?;
@@ -181,6 +251,7 @@ fn tick_once(
     );
     let contesto = ContestoDispatch {
         sessioni_attive: sessioni_attive(&sessioni),
+        per_voce: contesti_per_voce,
         ..ContestoDispatch::default()
     };
     if let Some(report) = dispatcha(&mut aggiornata, &contesto, &mut avvia, state.read_only) {

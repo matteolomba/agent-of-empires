@@ -19,6 +19,8 @@
 //! daemon does it (`src/daemon/regia_tick.rs`): a serde round-trip of the
 //! public document, never by touching another module's internals.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -160,6 +162,33 @@ impl Azione {
 // Context and plan
 // ---------------------------------------------------------------------------
 
+/// Maximum number of knowledge/memory references attached to one prompt.
+pub const MAX_RIFERIMENTI_PROMPT: usize = 8;
+/// Maximum length of a reference title inside the prompt block.
+const TITOLO_RIFERIMENTO_MAX: usize = 80;
+
+/// One central knowledge/memory reference attached to a dispatch prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiferimentoContesto {
+    /// Stable id of the referenced document or memory.
+    pub id: String,
+    /// Document title.
+    pub titolo: String,
+    /// Source label: `knowledge` or `memoria`.
+    pub fonte: String,
+}
+
+/// Per-entry dispatch context, keyed by queue entry id in
+/// [`ContestoDispatch::per_voce`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContestoVoce {
+    /// Display label for the `{change}` template slot; empty means the
+    /// entry's change id (knowledge items pass their title here).
+    pub etichetta: String,
+    /// References found for this entry's project and subject.
+    pub riferimenti: Vec<RiferimentoContesto>,
+}
+
 /// Everything one dispatch decision needs, injected by the caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContestoDispatch {
@@ -171,6 +200,8 @@ pub struct ContestoDispatch {
     pub progetto: String,
     /// Model used by actions that accept one; empty means the omp default.
     pub modello_default: String,
+    /// Per-entry context overrides, keyed by queue entry id.
+    pub per_voce: BTreeMap<String, ContestoVoce>,
 }
 
 /// One dispatch ready to hand to the [`Avvia`] seam.
@@ -201,13 +232,22 @@ pub fn pianifica(voce: &VoceCoda, contesto: &ContestoDispatch) -> Result<Option<
     let Some(azione) = Azione::da_voce(voce) else {
         return Ok(None);
     };
-    let prompt = rendi(
+    let contesto_voce = contesto.per_voce.get(&voce.id);
+    let soggetto = contesto_voce
+        .map(|contesto_voce| contesto_voce.etichetta.as_str())
+        .filter(|etichetta| !etichetta.trim().is_empty())
+        .unwrap_or(contesto.change.as_str());
+    let mut prompt = rendi(
         azione.template(),
         &[
-            ("change", contesto.change.as_str()),
+            ("change", soggetto),
             ("progetto", contesto.progetto.as_str()),
         ],
     )?;
+    let riferimenti: &[RiferimentoContesto] = contesto_voce
+        .map(|contesto_voce| contesto_voce.riferimenti.as_slice())
+        .unwrap_or(&[]);
+    prompt.push_str(&blocco_contesto(riferimenti));
     let modello = if azione.usa_modello() && !contesto.modello_default.trim().is_empty() {
         Some(contesto.modello_default.trim().to_string())
     } else {
@@ -219,6 +259,37 @@ pub fn pianifica(voce: &VoceCoda, contesto: &ContestoDispatch) -> Result<Option<
         modello,
         chiave: voce.id.clone(),
     }))
+}
+
+/// The knowledge/memory context block appended to every dispatched prompt:
+/// the found references with their ids, or the explicit no-context line the
+/// `regia-azioni` skill tells the agent to remedy by searching on its own.
+fn blocco_contesto(riferimenti: &[RiferimentoContesto]) -> String {
+    if riferimenti.is_empty() {
+        return "\n\nContesto knowledge/memoria centrale: nessun riferimento trovato.".to_string();
+    }
+    let mut blocco = String::from("\n\nContesto knowledge/memoria centrale:");
+    for riferimento in riferimenti.iter().take(MAX_RIFERIMENTI_PROMPT) {
+        blocco.push_str(&format!(
+            "\n- [{}] {} ({})",
+            riferimento.id,
+            tronca_riferimento(&riferimento.titolo),
+            riferimento.fonte
+        ));
+    }
+    blocco
+}
+
+/// Truncates a reference title at a char boundary for the prompt block.
+fn tronca_riferimento(titolo: &str) -> String {
+    if titolo.len() <= TITOLO_RIFERIMENTO_MAX {
+        return titolo.to_string();
+    }
+    let mut fine = TITOLO_RIFERIMENTO_MAX;
+    while fine > 0 && !titolo.is_char_boundary(fine) {
+        fine -= 1;
+    }
+    format!("{}…", &titolo[..fine])
 }
 
 /// Renders the prompt of one action for `change` in `progetto`.
@@ -394,6 +465,7 @@ mod tests {
             change: "change".to_string(),
             progetto: "proj".to_string(),
             modello_default: String::new(),
+            per_voce: BTreeMap::new(),
         }
     }
 
@@ -522,9 +594,54 @@ mod tests {
             let atteso = atteso
                 .replace("{change}", "change")
                 .replace("{progetto}", "proj");
+            let atteso = format!(
+                "{atteso}\n\nContesto knowledge/memoria centrale: nessun riferimento trovato."
+            );
             assert_eq!(piano.prompt, atteso, "{procedura}");
             assert_eq!(piano.chiave, "s1|change|1.1");
         }
+    }
+
+    #[test]
+    fn pianifica_allega_i_riferimenti_e_usa_etichetta() {
+        let voce = voce("s1|uuid|1.1", "procedura `revisione`", STATO_APPROVATA);
+        let mut ctx = contesto(0);
+        ctx.per_voce.insert(
+            voce.id.clone(),
+            ContestoVoce {
+                etichetta: "Open".to_string(),
+                riferimenti: vec![
+                    RiferimentoContesto {
+                        id: "uuid-item".to_string(),
+                        titolo: "Open".to_string(),
+                        fonte: "knowledge".to_string(),
+                    },
+                    RiferimentoContesto {
+                        id: "27076".to_string(),
+                        titolo: "Regia v2 archiviata".to_string(),
+                        fonte: "memoria".to_string(),
+                    },
+                ],
+            },
+        );
+        let piano = pianifica(&voce, &ctx).unwrap().expect("piano");
+        assert!(
+            piano.prompt.contains("sulla change Open nel progetto proj"),
+            "{}",
+            piano.prompt
+        );
+        assert!(
+            piano.prompt.contains("- [uuid-item] Open (knowledge)"),
+            "{}",
+            piano.prompt
+        );
+        assert!(
+            piano
+                .prompt
+                .contains("- [27076] Regia v2 archiviata (memoria)"),
+            "{}",
+            piano.prompt
+        );
     }
 
     #[test]
