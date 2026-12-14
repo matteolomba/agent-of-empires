@@ -360,6 +360,8 @@ pub struct DispatchReport {
     pub fallite: Vec<(String, String)>,
     /// Approved voice ids left in the queue because the cap was reached.
     pub saltate: Vec<String>,
+    /// Backend session id by started voice id, for later outcome writeback.
+    pub sessioni: BTreeMap<String, String>,
     /// Persistence error, if the queue document could not be updated.
     pub errore: Option<String>,
 }
@@ -405,12 +407,15 @@ pub fn esegui(
             continue;
         };
         match avvia.avvia(&piano) {
-            EsitoAvvio::Avviata { .. } => {
+            EsitoAvvio::Avviata { sessione } => {
                 liberi -= 1;
                 partite += 1;
                 voce.stato = STATO_INVIATA.to_string();
                 voce.tentativi = voce.tentativi.saturating_add(1);
                 voce.ultimo_esito = "inviato".to_string();
+                if !sessione.is_empty() {
+                    report.sessioni.insert(voce.id.clone(), sessione);
+                }
                 report.avviate.push(voce.id.clone());
                 esiti.push((indice, "inviato"));
             }

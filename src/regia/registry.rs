@@ -365,6 +365,22 @@ pub fn build_registry(roots: &[PathBuf]) -> Registry {
     build_registry_from_dirs(&find_change_dirs(roots))
 }
 
+/// First registry entry of a project name. Knowledge items name their
+/// project after the docs repository (`ambiente-docs`), while the
+/// registered root is the code repository (`ambiente`): after the exact
+/// match, the `-docs` suffix is stripped and retried.
+pub fn voce_del_progetto<'a>(registro: &'a Registry, progetto: &str) -> Option<&'a Voce> {
+    registro
+        .voci
+        .iter()
+        .find(|voce| voce.progetto == progetto)
+        .or_else(|| {
+            progetto
+                .strip_suffix("-docs")
+                .and_then(|corto| registro.voci.iter().find(|voce| voce.progetto == corto))
+        })
+}
+
 fn build_registry_from_dirs(dirs: &[(PathBuf, PathBuf)]) -> Registry {
     let mut voci = Vec::new();
     for (project, changes_dir) in dirs {
@@ -1045,6 +1061,23 @@ mod tests {
         let dir = root.join(project).join("openspec").join("changes").join(id);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn voce_del_progetto_exact_then_docs_suffix() {
+        let root = tempdir().unwrap();
+        let dir = change_dir(root.path(), "ambiente", "c1");
+        write_file(&dir.join("tasks.md"), "- [ ] 1.1 x\n");
+        let registro = build_registry(&[root.path().to_path_buf()]);
+        assert_eq!(
+            voce_del_progetto(&registro, "ambiente").map(|voce| voce.id.as_str()),
+            Some("c1")
+        );
+        assert_eq!(
+            voce_del_progetto(&registro, "ambiente-docs").map(|voce| voce.id.as_str()),
+            Some("c1")
+        );
+        assert!(voce_del_progetto(&registro, "assente").is_none());
     }
 
     #[test]

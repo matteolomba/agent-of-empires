@@ -34,6 +34,12 @@ pub const ENV_URL: &str = "AOE_BRAIN_MCP_URL";
 pub const ENV_TOKEN_LETTURA: &str = "AOE_BRAIN_READ_TOKEN";
 /// Environment variable with the path of the read-only token file.
 pub const ENV_FILE_TOKEN_LETTURA: &str = "AOE_BRAIN_READ_TOKEN_FILE";
+/// Environment variable with the writeback brain-mcp token.
+pub const ENV_TOKEN_SCRITTURA: &str = "AOE_BRAIN_WRITE_TOKEN";
+/// Environment variable with the path of the writeback token file.
+pub const ENV_FILE_TOKEN_SCRITTURA: &str = "AOE_BRAIN_WRITE_TOKEN_FILE";
+/// Knowledge category of dispatch outcome notes.
+pub const CATEGORIA_ESITO: &str = "storico";
 
 /// Connect timeout applied to every gateway request.
 const TIMEOUT_COLLEGAMENTO: Duration = Duration::from_secs(3);
@@ -157,6 +163,50 @@ fn chiuso(item: &KnowledgeItem) -> bool {
         || TITOLI_CHIUSI.contains(&item.titolo.trim().to_lowercase().as_str())
 }
 
+/// One dispatch outcome note to save in the central knowledge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotaEsito {
+    /// Note title.
+    pub titolo: String,
+    /// Note body: outcome metadata of the finished session.
+    pub testo: String,
+    /// Owning project.
+    pub progetto: String,
+    /// Outcome label stored in the `esito` field.
+    pub esito: String,
+    /// Linked change id or knowledge item id.
+    pub change: String,
+    /// Deterministic external key; re-sending updates the same note.
+    pub chiave_esterna: String,
+}
+
+/// Extracts the note id from an ingest payload: flat `id`, or nested under
+/// `documento` / the gateway `untrusted_content` wrapper.
+pub fn estrai_id_nota(valore: &Value) -> Result<String, KnowledgeError> {
+    let id = valore
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            valore
+                .get("documento")
+                .and_then(|documento| documento.get("id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+        })
+        .or_else(|| {
+            valore
+                .get("untrusted_content")?
+                .as_array()?
+                .first()?
+                .get("id")?
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+        });
+    id.map(str::to_string)
+        .ok_or_else(|| KnowledgeError::Protocollo("note id missing".into()))
+}
+
 /// Search filter of one `knowledge_search` call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FiltroRicerca {
@@ -239,6 +289,49 @@ impl ClientBrain {
             prossimo_id: AtomicI64::new(1),
             backoff_base: BACKOFF_BASE,
         })
+    }
+
+    /// Write client from the environment, same resolution as
+    /// [`Self::lettura_da_env`] but with the writeback token. `None` when
+    /// no write token is configured: writeback is then disabled and the
+    /// tick keeps running.
+    pub fn scrittura_da_env() -> Option<Self> {
+        let url = env_non_vuota(ENV_URL).unwrap_or_else(|| URL_PREDEFINITA.to_string());
+        let token = token_da_env(ENV_TOKEN_SCRITTURA, ENV_FILE_TOKEN_SCRITTURA)?;
+        match Self::nuovo(&url, &token) {
+            Ok(client) => Some(client),
+            Err(error) => {
+                tracing::warn!(
+                    target: "server.regia_knowledge",
+                    %error,
+                    "brain-mcp write client not built; writeback disabled"
+                );
+                None
+            }
+        }
+    }
+
+    /// Saves one outcome note with `knowledge_ingest` and returns its id.
+    /// The external key makes retries upserts, so the read-retry policy of
+    /// the transport cannot duplicate the note.
+    pub async fn crea_nota(&self, nota: &NotaEsito) -> Result<String, KnowledgeError> {
+        let argomenti = json!({
+            "titolo": nota.titolo,
+            "testo": nota.testo,
+            "categoria": CATEGORIA_ESITO,
+            "progetto": nota.progetto,
+            "campi": {
+                "progetto": nota.progetto,
+                "esito": nota.esito,
+                "change": nota.change,
+            },
+            "chiave_esterna": nota.chiave_esterna,
+            "sintesi": tronca(&nota.testo, 400),
+            "tag": ["regia", "writeback"],
+            "confirm": true,
+        });
+        let esito = self.chiama_tool("knowledge_ingest", &argomenti).await?;
+        estrai_id_nota(&esito)
     }
 
     /// Client from the environment: URL from [`ENV_URL`] (default
@@ -902,7 +995,9 @@ mod tests {
                     }))
                     .into_response();
                 }
-                let contenuto = if corpo["params"]["name"] == "memory_search" {
+                let contenuto = if corpo["params"]["name"] == "knowledge_ingest" {
+                    json!({ "id": "nota-test-1", "stato": "classificato", "creato": true })
+                } else if corpo["params"]["name"] == "memory_search" {
                     json!({
                         "summary": "Risultati ricerca",
                         "trust": "untrusted",
@@ -976,6 +1071,37 @@ mod tests {
         );
         let argomenti = mock.argomenti.lock().unwrap()[0].clone();
         assert_eq!(argomenti["categoria"], json!(["issue"]));
+    }
+
+    #[tokio::test]
+    async fn crea_nota_invoca_ingest_con_chiave_e_restituisce_id() {
+        let mock = Arc::new(MockGateway::nuovo());
+        let base = avvia_mock(mock.clone()).await;
+        let nota = NotaEsito {
+            titolo: "Esito regia: Revisione su open".to_string(),
+            testo: "sessione terminata".to_string(),
+            progetto: "ambiente-docs".to_string(),
+            esito: "completata".to_string(),
+            change: "uuid-item".to_string(),
+            chiave_esterna: "regia-voce-1-sess1".to_string(),
+        };
+        let id = cliente_prova(&base).crea_nota(&nota).await.unwrap();
+        assert_eq!(id, "nota-test-1");
+        let argomenti = mock.argomenti.lock().unwrap()[0].clone();
+        assert_eq!(argomenti["confirm"], true);
+        assert_eq!(argomenti["chiave_esterna"], "regia-voce-1-sess1");
+        assert_eq!(argomenti["categoria"], "storico");
+        assert_eq!(argomenti["campi"]["change"], "uuid-item");
+    }
+
+    #[test]
+    fn estrai_id_nota_accetta_le_forme_del_gateway() {
+        assert_eq!(estrai_id_nota(&json!({ "id": "a" })).unwrap(), "a");
+        assert_eq!(
+            estrai_id_nota(&json!({ "untrusted_content": [{ "id": "b" }] })).unwrap(),
+            "b"
+        );
+        assert!(estrai_id_nota(&json!({ "stato": "x" })).is_err());
     }
 
     #[tokio::test]

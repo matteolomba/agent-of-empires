@@ -26,7 +26,7 @@ use crate::cli::regia::{RegiaConfig, CONFIG_FILE};
 use crate::daemon::regia_knowledge::KnowledgeItem;
 use crate::regia::approvals::{self, ApprovalQueue, VoceCoda, APPROVAZIONI_FILE, STATO_APPROVATA};
 use crate::regia::dispatch::{self, Azione as AzioneDispatch, CAP_AZIONI};
-use crate::regia::registry::{build_registry, Registry, Voce as VoceRegistro};
+use crate::regia::registry::{build_registry, voce_del_progetto, Registry, Voce as VoceRegistro};
 use crate::regia::setup::{scansiona, Segnalazione, TipoProblema};
 use crate::session::{Config, Instance, Storage};
 
@@ -424,11 +424,8 @@ fn accoda_dal_web(
         }
         KindAzioni::Item => {
             let item = risolvi_item(items_knowledge, &body.change)?.clone();
-            let progetto_path = registro
-                .voci
-                .iter()
-                .find(|voce| voce.progetto == item.progetto)
-                .map(|voce| voce.progetto_path.clone());
+            let progetto_path =
+                voce_del_progetto(&registro, &item.progetto).map(|voce| voce.progetto_path.clone());
             (Bersaglio::Item(item), progetto_path)
         }
     };

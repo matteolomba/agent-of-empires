@@ -106,6 +106,38 @@ pub struct BoardState {
     /// Undo history, oldest first, capped to [`STORIA_MAX`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub storia: Vec<SpostamentoStoria>,
+    /// Knowledge writeback note id by dispatched queue entry id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub writeback: BTreeMap<String, String>,
+    /// Backend session id by dispatched queue entry id, recorded at launch
+    /// so the writeback can find the session after it finishes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sessioni_dispatch: BTreeMap<String, String>,
+}
+
+impl BoardState {
+    /// Records the backend session of one dispatched entry. Returns whether
+    /// anything changed.
+    pub fn registra_sessione_dispatch(&mut self, voce: &str, sessione: &str) -> bool {
+        if sessione.is_empty()
+            || self.sessioni_dispatch.get(voce).map(String::as_str) == Some(sessione)
+        {
+            return false;
+        }
+        self.sessioni_dispatch
+            .insert(voce.to_string(), sessione.to_string());
+        true
+    }
+
+    /// Records the knowledge note id written for one finished entry.
+    /// Returns whether anything changed.
+    pub fn registra_writeback(&mut self, voce: &str, nota: &str) -> bool {
+        if nota.is_empty() || self.writeback.get(voce).map(String::as_str) == Some(nota) {
+            return false;
+        }
+        self.writeback.insert(voce.to_string(), nota.to_string());
+        true
+    }
 }
 
 /// Outcome of [`BoardState::sposta`], in the v1 response shape.
@@ -484,6 +516,27 @@ mod tests {
         let merged = merge(&voci, &stato, None);
         assert_eq!(merged[0].colonna, Colonna::Pianificato);
         assert!(!merged[0].spostata);
+    }
+
+    #[test]
+    fn writeback_and_dispatch_registrations_round_trip() {
+        let mut stato = BoardState::default();
+        // Empty maps stay out of the wire document (v1 compatibility).
+        let vuoto = serde_json::to_value(&stato).unwrap();
+        assert!(vuoto.get("writeback").is_none());
+        assert!(vuoto.get("sessioni_dispatch").is_none());
+
+        assert!(stato.registra_sessione_dispatch("v1", "sess-1"));
+        assert!(!stato.registra_sessione_dispatch("v1", "sess-1"));
+        assert!(!stato.registra_sessione_dispatch("v2", ""));
+        assert!(stato.registra_writeback("v1", "nota-1"));
+        assert!(!stato.registra_writeback("v1", "nota-1"));
+
+        let valore = serde_json::to_value(&stato).unwrap();
+        assert_eq!(valore["sessioni_dispatch"]["v1"], "sess-1");
+        assert_eq!(valore["writeback"]["v1"], "nota-1");
+        let ricaricato: BoardState = serde_json::from_value(valore).unwrap();
+        assert_eq!(ricaricato, stato);
     }
 
     #[test]

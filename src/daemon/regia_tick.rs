@@ -25,10 +25,11 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 use crate::daemon::regia_dispatch::{Destinazione, HerdrAvvia};
-use crate::daemon::regia_knowledge::{elementi_aperti, filtro_sorgente, ClientBrain};
-use crate::regia::approvals::{self, ApprovalQueue, APPROVAZIONI_FILE, STORIA_MAX};
+use crate::daemon::regia_knowledge::{elementi_aperti, filtro_sorgente, ClientBrain, NotaEsito};
+use crate::regia::approvals::{self, ApprovalQueue, VoceCoda, APPROVAZIONI_FILE, STORIA_MAX};
+use crate::regia::board_state::{BoardState, STATO_FILE};
 use crate::regia::dispatch::{self, Avvia, ContestoDispatch, ContestoVoce, DispatchReport};
-use crate::regia::registry::{build_registry, Registry};
+use crate::regia::registry::{build_registry, voce_del_progetto, Registry};
 use crate::regia::supervisor::{
     self, EsitoTick, InputTick, Istante, Sessione, SessioneRicordata, StatoSessione, StatoTick,
     StatoVoceCoda,
@@ -48,6 +49,11 @@ pub const TICK_KNOWLEDGE_OGNI: u64 = 4;
 /// bounds gateway calls when an unusual backlog accumulates.
 const MAX_VOCI_CONTESTO: usize = 4;
 
+/// Finished entries written back per tick at most.
+const MAX_WRITEBACK_PER_TICK: usize = 4;
+/// Changed files listed in one outcome note at most.
+const FILE_MODIFICATI_MAX: usize = 20;
+
 /// Spawns the supervisor tick on the current runtime.
 ///
 /// The returned handle is detached by the caller; the loop lives until the
@@ -65,6 +71,7 @@ async fn run_regia_tick(state: Arc<AppState>, shutdown: CancellationToken) {
     // Built once: the token is read at daemon start, so rotating it needs a
     // restart. `None` disables the knowledge section only.
     let knowledge_client = ClientBrain::lettura_da_env();
+    let write_client = ClientBrain::scrittura_da_env();
     let mut giro_knowledge: u64 = 0;
     loop {
         tokio::select! {
@@ -82,6 +89,9 @@ async fn run_regia_tick(state: Arc<AppState>, shutdown: CancellationToken) {
                     Some(client) => contesti_per_voci(&state, client).await,
                     None => BTreeMap::new(),
                 };
+                if let Some(client) = &write_client {
+                    writeback_completati(&state, client, &ricordate).await;
+                }
                 let lavoro = state.clone();
                 let precedente = ricordate.clone();
                 match tokio::task::spawn_blocking(move || {
@@ -264,6 +274,7 @@ fn tick_once(
             errore = report.errore.as_deref().unwrap_or(""),
             "dispatch pass"
         );
+        registra_sessioni_dispatch(profile, &report.sessioni);
     }
     if aggiornata != coda {
         if state.read_only {
@@ -277,6 +288,226 @@ fn tick_once(
         }
     }
     Ok(esito.sessioni)
+}
+
+/// Where the served profile keeps its board state.
+fn stato_board_path(profile: &str) -> anyhow::Result<PathBuf> {
+    Ok(crate::session::get_app_dir()?
+        .join("regia")
+        .join(profile)
+        .join(STATO_FILE))
+}
+
+/// Persists voce→backend-session links from one dispatch pass, so the
+/// writeback can find the session after it finishes.
+fn registra_sessioni_dispatch(profile: &str, sessioni: &BTreeMap<String, String>) {
+    if sessioni.is_empty() {
+        return;
+    }
+    let path = match stato_board_path(profile) {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(target: "server.regia_tick", %error, "board state path failed; dispatch sessions not recorded");
+            return;
+        }
+    };
+    let mut stato = match BoardState::load_or_default(&path) {
+        Ok(stato) => stato,
+        Err(error) => {
+            tracing::warn!(target: "server.regia_tick", %error, "board state load failed; dispatch sessions not recorded");
+            return;
+        }
+    };
+    let mut cambiato = false;
+    for (voce, sessione) in sessioni {
+        cambiato |= stato.registra_sessione_dispatch(voce, sessione);
+    }
+    if cambiato {
+        if let Err(error) = stato.save(&path) {
+            tracing::warn!(target: "server.regia_tick", %error, "board state save failed; dispatch sessions not recorded");
+        }
+    }
+}
+
+/// Entries due for writeback: sent, not yet written back, dispatched
+/// session seen working in a previous round and now idle/done. Returns the
+/// entry, its backend session id and that session's working directory.
+fn voci_da_scrivere(
+    coda: &ApprovalQueue,
+    stato: &BoardState,
+    sessioni: &[Sessione],
+    ricordate: &BTreeMap<String, SessioneRicordata>,
+) -> Vec<(VoceCoda, String, String)> {
+    coda.voci()
+        .iter()
+        .filter(|voce| {
+            voce.stato == approvals::STATO_INVIATA && !stato.writeback.contains_key(&voce.id)
+        })
+        .filter_map(|voce| {
+            let sessione_id = stato.sessioni_dispatch.get(&voce.id)?;
+            let sessione = sessioni
+                .iter()
+                .find(|sessione| &sessione.id == sessione_id)?;
+            let prima = ricordate.get(sessione_id)?;
+            if !matches!(prima.stato, StatoSessione::Working | StatoSessione::Blocked) {
+                return None;
+            }
+            if !matches!(sessione.stato, StatoSessione::Idle | StatoSessione::Done) {
+                return None;
+            }
+            Some((voce.clone(), sessione_id.clone(), sessione.cwd.clone()))
+        })
+        .collect()
+}
+
+/// Title and body of one outcome note.
+fn testo_nota(voce: &VoceCoda, file_modificati: &[String]) -> (String, String) {
+    let titolo = format!("Esito regia: {} su {}", voce.titolo, voce.change);
+    let mut righe = vec![
+        format!("Voce: {}", voce.id),
+        format!("Azione: {}", voce.titolo),
+        format!("Change/item: {}", voce.change),
+        format!("Progetto: {}", voce.progetto),
+        format!("Sessione: {}", voce.sessione),
+        format!("Stato: {} (tentativi {})", voce.stato, voce.tentativi),
+        format!("Approvata il: {}", voce.approvata_il),
+    ];
+    if file_modificati.is_empty() {
+        righe.push("File modificati durante la sessione: nessuno rilevato".to_string());
+    } else {
+        righe.push("File modificati durante la sessione:".to_string());
+        righe.extend(file_modificati.iter().map(|file| format!("- {file}")));
+    }
+    (titolo, righe.join("\n"))
+}
+
+/// Deterministic external key of one outcome note; re-sending updates the
+/// same knowledge document instead of duplicating it.
+fn chiave_nota(voce: &str, sessione: &str) -> String {
+    let grezza = format!("regia-{voce}-{sessione}");
+    let pulita: String = grezza
+        .chars()
+        .map(|carattere| {
+            if carattere.is_ascii_alphanumeric() || carattere == '-' || carattere == '_' {
+                carattere
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    pulita.chars().take(200).collect()
+}
+
+/// Files changed in `cwd` right now, for the outcome note. Best effort: any
+/// git failure yields an empty list.
+fn file_modificati(cwd: &str) -> Vec<String> {
+    let esito = std::process::Command::new("git")
+        .args(["-C", cwd, "status", "--porcelain"])
+        .output();
+    let Ok(esito) = esito else {
+        return Vec::new();
+    };
+    if !esito.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&esito.stdout)
+        .lines()
+        .take(FILE_MODIFICATI_MAX)
+        .map(|riga| riga.get(3..).unwrap_or(riga).trim().to_string())
+        .collect()
+}
+
+/// Writes back the outcomes of finished dispatched sessions. Each failure
+/// is logged and never blocks the tick; the deterministic external key
+/// makes the next round's retry an update, not a duplicate.
+async fn writeback_completati(
+    state: &AppState,
+    client: &ClientBrain,
+    ricordate: &BTreeMap<String, SessioneRicordata>,
+) {
+    if state.read_only {
+        return;
+    }
+    let profile = state.served_profile().to_string();
+    let ricordate = ricordate.clone();
+    let preparati = {
+        let profile = profile.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(VoceCoda, String, String)>> {
+            let coda = carica_coda(&coda_path(&profile)?)?;
+            let stato = BoardState::load_or_default(&stato_board_path(&profile)?)?;
+            let sessioni = sessioni_del_profilo(&profile)?;
+            Ok(voci_da_scrivere(&coda, &stato, &sessioni, &ricordate))
+        })
+        .await
+    };
+    let dovute = match preparati {
+        Ok(Ok(voci)) => voci,
+        Ok(Err(error)) => {
+            tracing::warn!(target: "server.regia_tick", %error, "writeback preparation failed; skipping this round");
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(target: "server.regia_tick", %error, "writeback preparation task did not finish");
+            return;
+        }
+    };
+    for (voce, sessione_id, cwd) in dovute.into_iter().take(MAX_WRITEBACK_PER_TICK) {
+        let cwd_per_git = cwd.clone();
+        let file = tokio::task::spawn_blocking(move || file_modificati(&cwd_per_git))
+            .await
+            .unwrap_or_default();
+        let (titolo, testo) = testo_nota(&voce, &file);
+        let nota = NotaEsito {
+            titolo,
+            testo,
+            progetto: voce.progetto.clone(),
+            esito: "completata".to_string(),
+            change: voce.change.clone(),
+            chiave_esterna: chiave_nota(&voce.id, &sessione_id),
+        };
+        match client.crea_nota(&nota).await {
+            Ok(id_nota) => {
+                tracing::info!(
+                    target: "server.regia_tick",
+                    voce = %voce.id,
+                    nota = %id_nota,
+                    "dispatch outcome written back to knowledge"
+                );
+                registra_writeback(&profile, &voce.id, &id_nota);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "server.regia_tick",
+                    %error,
+                    voce = %voce.id,
+                    "knowledge writeback failed; will retry next round"
+                );
+            }
+        }
+    }
+}
+
+/// Records one writeback note id in the board state.
+fn registra_writeback(profile: &str, voce: &str, nota: &str) {
+    let path = match stato_board_path(profile) {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(target: "server.regia_tick", %error, "board state path failed; writeback id not recorded");
+            return;
+        }
+    };
+    let mut stato = match BoardState::load_or_default(&path) {
+        Ok(stato) => stato,
+        Err(error) => {
+            tracing::warn!(target: "server.regia_tick", %error, "board state load failed; writeback id not recorded");
+            return;
+        }
+    };
+    if stato.registra_writeback(voce, nota) {
+        if let Err(error) = stato.save(&path) {
+            tracing::warn!(target: "server.regia_tick", %error, "board state save failed; writeback id not recorded");
+        }
+    }
 }
 
 /// One dispatch pass, or nothing at all in read-only mode.
@@ -308,9 +539,11 @@ fn destinazioni_dispatch(
             .iter()
             .find(|voce_registro| !voce.change.is_empty() && voce_registro.id == voce.change)
             .or_else(|| {
-                registro.voci.iter().find(|voce_registro| {
-                    !voce.progetto.is_empty() && voce_registro.progetto == voce.progetto
-                })
+                if voce.progetto.is_empty() {
+                    None
+                } else {
+                    voce_del_progetto(registro, &voce.progetto)
+                }
             });
         if let Some(trovata) = trovata {
             destinazioni.insert(
@@ -920,6 +1153,94 @@ mod tests {
         assert_eq!(report.avviate.len(), 1);
         assert_eq!(avvia.chiamate, 1);
         assert_eq!(coda.voci()[0].stato, approvals::STATO_INVIATA);
+    }
+
+    fn voce_inviata(id: &str) -> VoceCoda {
+        let mut voce = coda_approvata().voci()[0].clone();
+        voce.id = id.to_string();
+        voce.stato = approvals::STATO_INVIATA.to_string();
+        voce
+    }
+
+    fn sessione_prova(id: &str, stato: StatoSessione) -> Sessione {
+        Sessione {
+            id: id.to_string(),
+            stato,
+            cwd: "/progetti/proj".to_string(),
+            nome: String::new(),
+        }
+    }
+
+    fn ricordata(stato: StatoSessione) -> SessioneRicordata {
+        SessioneRicordata {
+            stato,
+            cwd: String::new(),
+            nome: String::new(),
+            da: None,
+            ferma_segnalata: false,
+        }
+    }
+
+    #[test]
+    fn writeback_due_only_after_work_seen_and_session_idle() {
+        let coda: ApprovalQueue = serde_json::from_value(serde_json::json!({
+            "proposte": [],
+            "voci": [{
+                "id": "s1|change|1.1",
+                "sessione": "s1",
+                "progetto": "proj",
+                "change": "change",
+                "fetta": "1.1",
+                "titolo": "Slice",
+                "collisioni_basse": 0,
+                "collisioni_alte": 0,
+                "testo": "Fai la fetta",
+                "stato": "inviata",
+                "approvata_il": "2026-01-01T00:00:00+00:00",
+                "tentativi": 1,
+                "ultimo_esito": "inviato"
+            }],
+            "storia": [],
+            "snapshot": {},
+            "rifiutate": []
+        }))
+        .expect("fixture queue");
+        let voce_id = "s1|change|1.1";
+
+        let mut stato = BoardState::default();
+        stato.registra_sessione_dispatch(voce_id, "sess-1");
+        let sessioni = vec![sessione_prova("sess-1", StatoSessione::Idle)];
+
+        // Seen working before, now idle: due.
+        let viste = BTreeMap::from([("sess-1".to_string(), ricordata(StatoSessione::Working))]);
+        let dovute = voci_da_scrivere(&coda, &stato, &sessioni, &viste);
+        assert_eq!(dovute.len(), 1);
+        assert_eq!(dovute[0].1, "sess-1");
+        assert_eq!(dovute[0].2, "/progetti/proj");
+
+        // Never seen working: not due.
+        let mai_vista = BTreeMap::from([("sess-1".to_string(), ricordata(StatoSessione::Live))]);
+        assert!(voci_da_scrivere(&coda, &stato, &sessioni, &mai_vista).is_empty());
+
+        // Still working now: not due.
+        let attive = vec![sessione_prova("sess-1", StatoSessione::Working)];
+        assert!(voci_da_scrivere(&coda, &stato, &attive, &viste).is_empty());
+
+        // Already written back: not due again.
+        stato.registra_writeback(voce_id, "nota-1");
+        assert!(voci_da_scrivere(&coda, &stato, &sessioni, &viste).is_empty());
+    }
+
+    #[test]
+    fn testo_nota_e_chiave_sono_deterministici() {
+        let voce = voce_inviata("s1|change|1.1");
+        let (titolo, testo) = testo_nota(&voce, &["src/lib.rs".to_string()]);
+        assert!(titolo.contains("change"));
+        assert!(testo.contains("- src/lib.rs"));
+        assert_eq!(
+            chiave_nota("s1|change|1.1", "sess 1"),
+            "regia-s1-change-1-1-sess-1"
+        );
     }
 
     #[test]
