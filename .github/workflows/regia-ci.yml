@@ -19,6 +19,11 @@ env:
   CARGO_BUILD_JOBS: default
   # A missing tmux/node/jq/python3/curl/perl fails its test instead of skipping it.
   AOE_REQUIRE_TOOLS: '1'
+  # aws-lc-sys 0.47 auto-detects a system AWS-LC/OpenSSL install when a usable
+  # one is present (runner images vary) and can adopt a dynamic library whose
+  # symbols lack the version prefix the bindings expect: undefined aws_lc_*
+  # at link time. Force the vendored build everywhere for a reproducible gate.
+  AWS_LC_SYS_USE_SYSTEM: '0'
 
 permissions:
   contents: read
