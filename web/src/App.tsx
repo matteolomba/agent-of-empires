@@ -37,12 +37,14 @@ import type { NavigateOptions, To } from "react-router-dom";
 import { useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { SettingsRedirect } from "./components/settings/SettingsRedirect";
 import { IDLE_DECAY_WINDOW_MS } from "./lib/session";
+import { linkPeerAccess, linkPeerTitle } from "./lib/aoeTools";
 import { diffSelectionStale, selectedFileRevision } from "./lib/diffSelection";
 import { lazyView, withOpener } from "./lib/lazyView";
 import { CloseOnEscape } from "./components/diff/comments/CloseOnEscape";
 import { useSessions } from "./hooks/useSessions";
 import { useNeedsYouCount } from "./hooks/useNeedsYouCount";
 import { useStatusSounds } from "./hooks/useStatusSounds";
+import { shownModals } from "./hooks/useFocusTrap";
 import { onSoundBlocked } from "./lib/soundPlayer";
 import { useSessionStatusStream } from "./hooks/useSessionStatusStream";
 import { useConnectionRetry } from "./hooks/useConnectionRetry";
@@ -63,6 +65,7 @@ import { recreateContainer, sessionActionEligible } from "./components/sidebar/s
 import { isAutomatedSession } from "./lib/onboarding";
 import { useWorkspaces } from "./hooks/useWorkspaces";
 import { useLastSessionRestore } from "./hooks/useLastSessionRestore";
+import { useSplitPaneSession } from "./lib/splitPaneSession";
 import { SCRATCH_GROUP_ID } from "./hooks/useRepoGroups";
 import { useSidebarModel } from "./hooks/app/useSidebarModel";
 import { PluginUiProvider, usePluginPages, usePluginUiEntries } from "./lib/pluginUiContext";
@@ -575,8 +578,9 @@ function AppContent({
   useDashboardPresence(focusSessionId);
   const suggestionsMatch = useMatch("/suggestions");
   const boardMatch = useMatch("/board");
-  // A plugin page's split pane shows `?session=` as the routed session, docks and all.
-  const activeSessionId = sessionMatch?.params.sessionId ?? (pluginPageMatch ? searchParams.get("session") : null);
+  // A plugin page's split pane shows its session, docks and all, as the routed one; `?session=` alone does not.
+  const splitPaneSessionId = useSplitPaneSession();
+  const activeSessionId = sessionMatch?.params.sessionId ?? (pluginPageMatch ? splitPaneSessionId : null);
   // Subscribed, so a create that ends before the list has its row re-renders the main pane.
   const activeCreating = useCreatingSession(activeSessionId ?? "");
   const selectPluginPageSession = useCallback(
@@ -1816,8 +1820,9 @@ function AppContent({
         toastBus.handler?.error(result.error ?? "Failed to register project");
         return;
       }
+      const created = result.project;
       await refreshProjects();
-      setProjectForm({ editProject: result.project, profile });
+      setProjectForm((current) => current ?? { editProject: created, profile });
     },
     [projects, refreshProjects, requireProjectProfile],
   );
@@ -2240,7 +2245,7 @@ function AppContent({
           setShowSessionWizard(false);
           setShowHelp(false);
           // Settings dialogs handle Escape after this capture-phase shortcut.
-          if (showSettings && !document.querySelector('[aria-modal="true"]')) handleCloseSettings();
+          if (showSettings && shownModals().length === 0) handleCloseSettings();
           setShowAbout(false);
           if (!isFileEditorOpen()) setSelectedFile(null);
         },
@@ -2438,6 +2443,7 @@ function AppContent({
   const settingsCommands = useSettingsCommands({
     open: showPalette,
     readOnly: caps.readOnly,
+    daemonPlatform: serverAbout?.platform,
     onOpenSettingsTab: openSettingsTab,
   });
   const { actions: pluginCommandActions, overlay: pluginLinkPicker } = usePluginCommands(
@@ -2589,6 +2595,10 @@ function AppContent({
                           acpWorkerState={session.acp_worker_state ?? "absent"}
                           rateLimitAutoResume={session.rate_limit_auto_resume}
                           rateLimitFailoverTo={session.rate_limit_failover_to}
+                          accessRequest={session.access_request}
+                          accessPeerTitle={linkPeerTitle(sessions, session.access_request)}
+                          accessPeerLevel={linkPeerAccess(sessions, session.access_request)}
+                          onSessionMutation={applySessionMutation}
                           settingsHref={autoResumeSettingsHref(session.profile, serverAbout)}
                           agentDefaultsHref={agentDefaultsHref(session.profile, serverAbout)}
                           onOpenSettings={openSettings}
@@ -2745,7 +2755,7 @@ function AppContent({
           cityhall={caps.cityhall}
           theme={resolvedTheme}
           link={searchParams.get("link")}
-          selectedSessionId={activeSessionId}
+          selectedSessionId={searchParams.get("session")}
           onSelectSession={selectPluginPageSession}
           renderSession={() => {
             if (!sessionsLoaded) return { title: "", view: <MainPaneSkeleton /> };
@@ -2848,6 +2858,7 @@ function AppContent({
             }}
             readOnly={caps.readOnly}
             cityhall={caps.cityhall}
+            daemonPlatform={serverAbout?.platform}
           />
         </SettingsRedirect>
       );
@@ -2925,6 +2936,7 @@ function AppContent({
           onStartSession={(id) => void handleStartSession(id)}
           onDeleteSession={caps.readOnly ? undefined : handleDeleteSession}
           onRestoreTrashed={(id) => handleRestoreSession(trashedWorkspaceRestoreIds(workspaces, id))}
+          onSessionMutation={applySessionMutation}
           readOnly={caps.readOnly}
           view={rightPanelView}
           pluginPanes={pluginPanes}

@@ -21,6 +21,9 @@ import type { FileRef, FileRefSession } from "../../lib/fileRef";
 import { ChromeCollapseHandle, CollapsibleRegion } from "../CollapsibleChrome";
 import { AcpFileRefContext } from "./AcpFileRefContext";
 import { AcpRuntime, type AcpContext } from "./AcpRuntime";
+import type { AccessRequest, McpAccessChoice } from "../../lib/types";
+import type { SessionMutation } from "../../lib/api";
+import { AccessRequestCard } from "./AccessRequestCard";
 import { ApprovalCard } from "./ApprovalCard";
 import { AskUserQuestionCard } from "./AskUserQuestionCard";
 import { UrlElicitationCard } from "./UrlElicitationCard";
@@ -34,6 +37,8 @@ import { ModeSwitchFailedNotice, QueuedPromptsStrip, RejectedPromptsStrip, Sessi
 import type { NewSessionLike } from "./ContainerGoneBanner";
 import { SessionBanners } from "./SessionBanners";
 import { composerBlockedReason, containerGoneRemedy } from "./containerGone";
+import { composerReason } from "./composerReason";
+import { useServerDown } from "../../lib/connectionState";
 import type { RecreateContainer } from "../sidebar/sessionActionTargets";
 import { ConfigOptionSwitchFailedNotice } from "./SessionConfigControls";
 import { StartupErrorScreen } from "./StartupErrorScreen";
@@ -62,6 +67,14 @@ interface Props {
   rateLimitAutoResume?: boolean;
   /** `SessionResponse.rate_limit_failover_to`: the account the daemon is moving this limited session to. */
   rateLimitFailoverTo?: string;
+  /** `SessionResponse.access_request`: what the session asked its user for. */
+  accessRequest?: AccessRequest;
+  /** Title of the session `accessRequest` links to. */
+  accessPeerTitle?: string;
+  /** The aoe tools reach of the session `accessRequest` links to or adopts. */
+  accessPeerLevel?: McpAccessChoice;
+  /** Applies a session the Daemon returned for an answer given here. */
+  onSessionMutation?: (mutation: SessionMutation) => void;
   /** The profile's Structured view settings; null where Settings can't be edited. */
   settingsHref?: string | null;
   /** The profile's Agent defaults row; null where Settings can't be edited. */
@@ -236,6 +249,7 @@ function AcpChrome({
   const exhaustedWithoutLimit = state.rateLimitRetriesExhausted && !state.rateLimit;
   // Phone-width only: fold the composer away for reading.
   const composerCollapsible = !useIsWideViewport();
+  const serverDown = useServerDown();
   const [composerCollapsed, setComposerCollapsed] = useState(false);
   const {
     viewportRef,
@@ -277,7 +291,7 @@ function AcpChrome({
         {view.selected !== false && (
           <AttentionChime
             sessionId={sessionId}
-            approvals={state.pendingApprovals.length}
+            approvals={state.pendingApprovals.length + (view.accessRequest ? 1 : 0)}
             elicitations={state.pendingElicitations.length}
           />
         )}
@@ -311,6 +325,7 @@ function AcpChrome({
           dismissError={ctx.dismissError}
           startingAgent={startingAgent}
           canRestart={!!view.canRestartAgent}
+          canSend={!view.serverReadOnly && !serverDown}
           onRestarted={ctx.markRestartStarted}
           onRestartFailed={ctx.markRestartFailed}
           recreateContainer={view.recreateContainer}
@@ -380,6 +395,17 @@ function AcpChrome({
                   </div>
                 ) : null}
               </ThreadPrimitive.If>
+
+              {view.accessRequest && (
+                <AccessRequestCard
+                  key={view.accessRequest.id}
+                  sessionId={sessionId}
+                  request={view.accessRequest}
+                  peerTitle={view.accessPeerTitle}
+                  peerLevel={view.accessPeerLevel}
+                  onSessionMutation={view.onSessionMutation}
+                />
+              )}
 
               {state.pendingApprovals.map((approval) => (
                 <ApprovalCard
@@ -493,11 +519,28 @@ function ComposerDock({
         : null,
     [sessionId, agentDefaultsHref, onOpenSettings, currentAgent],
   );
-  // A send would start the Session, which rebuilds the container without Recreate's warning.
-  const blockedReason =
-    state.startupError && state.startupCause?.kind === "container_missing"
-      ? composerBlockedReason(containerGoneRemedy(!!view.canRestartAgent, view.recreateContainer.block))
-      : null;
+  // Idle-dormant and rate-limit-parked Workers wake on a send, so they aren't down.
+  const workerDown =
+    (state.workerStopped || acpWorkerState === "absent") &&
+    !state.workerRestarting &&
+    !state.workerIdleStopped &&
+    !state.rateLimitParked;
+  const workerStarting = state.workerRestarting || acpWorkerState === "resuming";
+  const serverDown = useServerDown();
+  const reason = composerReason({
+    agent,
+    // A send would start the Session, which rebuilds the container without Recreate's warning.
+    blocked:
+      state.startupError && state.startupCause?.kind === "container_missing"
+        ? composerBlockedReason(containerGoneRemedy(!!view.canRestartAgent, view.recreateContainer.block))
+        : null,
+    readOnly: !!view.serverReadOnly,
+    serverDown,
+    waitingFor: startingAgent,
+    workerStarting,
+    workerDown,
+  });
+  const blockedReason = reason?.blocking ? reason.text : null;
   // Keep planning hands the reply to the composer, opening it first when a phone has it folded away. It expands
   // rather than toggles: a late reply runs this from an older render, after the user may have opened it already.
   const focusComposer = () => {
@@ -531,15 +574,13 @@ function ComposerDock({
         reason={queuedReason({
           agent,
           online: status === "open",
-          anyPending: state.queuedPrompts.some((q) => q.pending),
+          anyPending: state.queuedPrompts.some((q) => q.pending && !q.waiting),
           waitingFor: startingAgent,
           rateLimitParked: state.rateLimitParked,
           rateLimit: state.rateLimit,
           rateLimitAutoResume: view.rateLimitAutoResume,
-          // Idle-dormant and rate-limit-parked Workers wake on a send, so they aren't down.
-          workerDown:
-            (state.workerStopped || acpWorkerState === "absent") && !state.workerRestarting && !state.workerIdleStopped,
-          workerStarting: state.workerRestarting || acpWorkerState === "resuming",
+          workerDown,
+          workerStarting,
           cancelling: state.cancelling,
           compacting: state.compacting,
           turnActive: state.turnActive,
@@ -619,6 +660,8 @@ function ComposerDock({
           currentProvider={acpProvider}
           waitingFor={startingAgent}
           blockedReason={blockedReason}
+          sendReason={reason && !reason.blocking ? reason.text : null}
+          serverDown={serverDown}
           connecting={connecting}
           availableModes={state.availableModes}
           currentModeId={state.currentModeId}

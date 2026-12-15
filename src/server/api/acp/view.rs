@@ -251,7 +251,7 @@ async fn commit_structured_view(
             // structured rows, so a Running/Waiting status would never settle.
             slot.status = Status::Idle;
             slot.idle_dormant_since = None;
-            slot.idle_entered_at = None;
+            slot.set_idle_entry(None);
             slot.last_error.clear();
             slot.lifecycle_generation = generation;
             slot.acp_load_session_capable = None;
@@ -6926,10 +6926,26 @@ mod tests {
     /// A switch owed with the command's own selector beside AoE's id ends, whether or not a launch
     /// was already refused, and a restart without the selector launches. A pane an earlier attempt
     /// kept is adopted instead.
-    #[tokio::test]
+    #[test]
     #[serial_test::serial]
-    async fn an_owed_switch_the_command_selector_refuses_ends_and_a_restart_launches(
+    fn an_owed_switch_the_command_selector_refuses_ends_and_a_restart_launches(
     ) -> anyhow::Result<()> {
+        // The restart chain's future frames nearly fill nextest's 2 MiB test thread, and
+        // Linux debug builds overflow it.
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(owed_switch_restart_body())
+            })
+            .expect("spawn the test thread")
+            .join()
+            .expect("the test thread runs to completion")
+    }
+
+    async fn owed_switch_restart_body() -> anyhow::Result<()> {
         let _home = crate::session::test_support::isolate_app_dir();
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
         let _store = crate::session::test_support::EnvGuard::set(&[(
@@ -7084,11 +7100,11 @@ mod tests {
             }
             assert!(stored(&held.id)?.terminal_handoff.is_some());
             let switch = || {
-                acp_disable(
+                Box::pin(acp_disable(
                     State(state.clone()),
                     Path(held.id.clone()),
                     axum::body::Bytes::from_static(b""),
-                )
+                ))
             };
             if *tried != Tried::Never {
                 let set_command = |command: &'static str| -> anyhow::Result<()> {
@@ -7389,14 +7405,14 @@ mod tests {
             ),
         ] {
             let _ = std::fs::remove_file(&argv);
-            let response = crate::server::api::restart_session(
+            let response = Box::pin(crate::server::api::restart_session(
                 State(state.clone()),
                 Path(row.id.clone()),
                 Ok(Some(axum::Json(crate::daemon::RestartSessionBody {
                     command_override,
                     ..Default::default()
                 }))),
-            )
+            ))
             .await;
             let status = response.status();
             let body = axum::body::to_bytes(response.into_body(), 8192).await?;
