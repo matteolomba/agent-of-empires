@@ -48,7 +48,7 @@ pub(crate) use acp::{
 };
 
 pub use queue::{queue_clear, queue_edit, queue_enqueue, queue_list, queue_remove};
-pub use regia::{approva, azioni, get_approvazioni, regia_scan, rifiuta};
+pub use regia::{approva, azioni, change_file, get_approvazioni, regia_scan, rifiuta};
 
 pub use board::{board, board_move, board_undo, progetti};
 pub use client_log::post_client_log;

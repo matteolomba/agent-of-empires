@@ -17,7 +17,7 @@ const card: RegiaCardData = {
   mappa: "non avviato",
 };
 
-function renderCard(overrides: Partial<RegiaCardData> = {}, azioneBusy = false) {
+function renderCard(overrides: Partial<RegiaCardData> = {}, azioneBusy = false, onOpen?: () => void) {
   const onAzione = vi.fn();
   render(
     <BoardCard
@@ -29,6 +29,7 @@ function renderCard(overrides: Partial<RegiaCardData> = {}, azioneBusy = false) 
       onDragEnd={vi.fn()}
       onReset={vi.fn()}
       onAzione={onAzione}
+      onOpen={onOpen}
       azioneBusy={azioneBusy}
     />,
   );
@@ -49,6 +50,15 @@ describe("BoardCard", () => {
 
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.getByText("uno")).toBeTruthy();
+  });
+
+  it("opens the preview instead of navigating when the board wires it", () => {
+    const onOpen = vi.fn();
+    renderCard({ path: "/p" }, false, onOpen);
+
+    const notCancelled = fireEvent.click(screen.getByRole("link", { name: "uno" }));
+    expect(notCancelled).toBe(false);
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
   it("is reachable by keyboard", () => {

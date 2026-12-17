@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
-    extract::{RawQuery, State},
-    http::StatusCode,
+    extract::{Query, RawQuery, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -705,9 +705,129 @@ pub async fn regia_scan(State(state): State<Arc<AppState>>, RawQuery(raw): RawQu
     }
 }
 
+/// Query of `GET /api/regia/change-file`.
+#[derive(Debug, Deserialize)]
+pub struct ChangeFileQuery {
+    /// Project name, matched against the registry.
+    pub progetto: String,
+    /// Change directory name, matched against the registry.
+    pub change: String,
+    /// Allowlisted file name; absent means the plan, the proposal or the tasks.
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+/// File names the endpoint may serve, in fallback order.
+const CHANGE_FILES: [&str; 4] = ["plan.html", "proposal.md", "tasks.md", "design.md"];
+
+/// Content type of a served change file.
+fn change_file_content_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        _ => "text/markdown; charset=utf-8",
+    }
+}
+
+/// Resolve one allowlisted file inside a change directory. Both sides are
+/// canonicalized, so `..` and a symlink pointing outside are refused; a
+/// missing plan falls back to the change files the web can render.
+fn resolve_change_file(change_dir: &Path, file: Option<&str>) -> Option<PathBuf> {
+    let root = change_dir.canonicalize().ok()?;
+    let candidates: Vec<&str> = match file {
+        None | Some("plan.html") => CHANGE_FILES.to_vec(),
+        Some(name) if CHANGE_FILES.contains(&name) => vec![name],
+        Some(_) => return None,
+    };
+    candidates.into_iter().find_map(|name| {
+        let path = root.join(name).canonicalize().ok()?;
+        (path.starts_with(&root) && path.is_file()).then_some(path)
+    })
+}
+
+/// The file one change request resolves to, with its content type. The
+/// project and change names are looked up in the registry, never joined into
+/// a path.
+fn change_file_for(
+    registry: &Registry,
+    progetto: &str,
+    change: &str,
+    file: Option<&str>,
+) -> Option<(PathBuf, &'static str)> {
+    let voce = registry
+        .voci
+        .iter()
+        .find(|voce| voce.progetto == progetto && voce.id == change)?;
+    let path = resolve_change_file(Path::new(&voce.change_path), file)?;
+    let content_type = change_file_content_type(&path);
+    Some((path, content_type))
+}
+
+async fn serve_change_file(
+    state: &AppState,
+    query: ChangeFileQuery,
+) -> anyhow::Result<Option<(Vec<u8>, &'static str)>> {
+    let roots = state
+        .blocking_on_served_profile(super::board::project_roots)
+        .await??;
+    tokio::task::spawn_blocking(move || {
+        let registry = build_registry(&roots);
+        let Some((path, content_type)) = change_file_for(
+            &registry,
+            &query.progetto,
+            &query.change,
+            query.file.as_deref(),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some((std::fs::read(path)?, content_type)))
+    })
+    .await?
+}
+
+/// `GET /api/regia/change-file`: one allowlisted file of a change, confined
+/// to its directory. HTML is served under a `sandbox` CSP so even a direct
+/// navigation cannot reach the dashboard's origin.
+#[tracing::instrument(target = "http.api.regia", skip_all)]
+pub async fn change_file(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ChangeFileQuery>,
+) -> Response {
+    match serve_change_file(&state, query).await {
+        Ok(Some((body, content_type))) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            if content_type.starts_with("text/html") {
+                headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("sandbox allow-scripts"),
+                );
+            }
+            (headers, body).into_response()
+        }
+        Ok(None) => failed(
+            StatusCode::NOT_FOUND,
+            "change_file_not_found",
+            "No such change file",
+        ),
+        Err(error) => {
+            tracing::debug!(target: "server.runtime", %error, "change file lookup failed");
+            failed(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "change_file_failed",
+                "The change file could not be read",
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]
@@ -975,6 +1095,72 @@ mod tests {
         .unwrap();
         assert!(json.contains("api_key"));
         assert!(!json.contains("VALORE-FINTO-MAI-ESPORRE"));
+    }
+
+    fn change_registry(change_path: &Path) -> Registry {
+        Registry {
+            schema: 1,
+            voci: vec![VoceRegistro {
+                id: "uno".to_string(),
+                progetto: "alpha".to_string(),
+                progetto_path: change_path.display().to_string(),
+                change_path: change_path.display().to_string(),
+                stato: crate::regia::registry::Stato::InCorso,
+                tasks_totali: 0,
+                tasks_fatte: 0,
+                fette: Vec::new(),
+                fette_bloccate: Vec::new(),
+                file: Vec::new(),
+                capacita: Vec::new(),
+                decisioni_aperte: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn change_file_serves_the_plan_and_falls_back_to_the_change_files() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("proposal.md"), "# proposta").unwrap();
+        let registry = change_registry(dir.path());
+
+        let (path, content_type) =
+            change_file_for(&registry, "alpha", "uno", Some("plan.html")).unwrap();
+        assert_eq!(path.file_name().unwrap(), "proposal.md");
+        assert_eq!(content_type, "text/markdown; charset=utf-8");
+
+        fs::write(dir.path().join("plan.html"), "<p>piano</p>").unwrap();
+        let (path, content_type) = change_file_for(&registry, "alpha", "uno", None).unwrap();
+        assert_eq!(path.file_name().unwrap(), "plan.html");
+        assert_eq!(content_type, "text/html; charset=utf-8");
+    }
+
+    #[test]
+    fn change_file_refuses_unknown_changes_and_names_outside_the_allowlist() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("tasks.md"), "- [ ] 1.1").unwrap();
+        let registry = change_registry(dir.path());
+
+        assert!(change_file_for(&registry, "..", "../../etc", Some("tasks.md")).is_none());
+        assert!(change_file_for(&registry, "alpha", "uno", Some("../../etc/passwd")).is_none());
+        assert!(change_file_for(&registry, "alpha", "uno", Some("tasks.md")).is_some());
+        // An explicitly requested file never falls back to another one.
+        assert!(change_file_for(&registry, "alpha", "uno", Some("design.md")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn change_file_refuses_a_symlink_leading_outside_the_change() {
+        let dir = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("plan.html"), "<p>fuori</p>").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("plan.html"),
+            dir.path().join("plan.html"),
+        )
+        .unwrap();
+        let registry = change_registry(dir.path());
+
+        assert!(change_file_for(&registry, "alpha", "uno", Some("plan.html")).is_none());
     }
 
     #[test]

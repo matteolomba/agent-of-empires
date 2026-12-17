@@ -1,5 +1,6 @@
 import { useState, type DragEvent } from "react";
 
+import { ChangePreview } from "../ChangePreview";
 import { BoardCard } from "../RegiaCard";
 import { RegiaScanPanel } from "../RegiaScanPanel";
 import {
@@ -45,6 +46,7 @@ interface Props {
 export function BoardTab({ board, progetto, locked, busy, azioneBusy, onSposta, onReimposta, onAzione }: Props) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<RegiaColonna | null>(null);
+  const [preview, setPreview] = useState<{ progetto: string; change: string } | null>(null);
 
   const onDrop = (event: DragEvent<HTMLElement>, colonna: RegiaColonna) => {
     event.preventDefault();
@@ -58,6 +60,9 @@ export function BoardTab({ board, progetto, locked, busy, azioneBusy, onSposta, 
   return (
     <div className="space-y-3">
       <RegiaScanPanel />
+      {preview && (
+        <ChangePreview progetto={preview.progetto} change={preview.change} onClose={() => setPreview(null)} />
+      )}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         {REGIA_COLONNE.map((colonna) => {
           const rows = filtraCards(board.colonne[colonna], progetto);
@@ -104,6 +109,7 @@ export function BoardTab({ board, progetto, locked, busy, azioneBusy, onSposta, 
                   }}
                   onReset={() => void onReimposta(card)}
                   onAzione={(azione) => onAzione(card.change, azione)}
+                  onOpen={() => setPreview({ progetto: card.progetto, change: card.change })}
                   azioneBusy={azioneBusy}
                 />
               ))}

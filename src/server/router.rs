@@ -375,6 +375,8 @@ pub(super) fn build_router(state: Arc<AppState>) -> Router {
         )
         // Regia configuration scan: paths and key names, never values.
         .route("/api/regia/scan", get(api::regia_scan))
+        // Regia change files: one allowlisted file per change, confined to it.
+        .route("/api/regia/change-file", get(api::change_file))
         // Regia approval queue: read it, then approve or reject one proposal.
         .route("/api/regia/approvazioni", get(api::get_approvazioni))
         .route(

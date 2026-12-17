@@ -99,10 +99,10 @@ test("opens the change link with Enter", async ({ page }) => {
 
   const link = page.getByRole("link", { name: "uno" });
   await link.focus();
-  const request = page.waitForRequest((req) => req.url().includes("/api/regia/change-file"));
   await page.keyboard.press("Enter");
 
-  expect((await request).url()).toContain("change=uno");
+  await expect(page.getByTitle("Plan of uno")).toBeVisible();
+  await expect(page).toHaveURL(/\/board/);
 });
 
 test("arrow keys move between tabs and follow the URL", async ({ page }) => {

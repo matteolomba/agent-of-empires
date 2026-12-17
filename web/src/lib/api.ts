@@ -4622,3 +4622,28 @@ export function fetchRegiaScan(roots: string[] = []): Promise<RegiaScanResponse 
   const query = roots.length > 0 ? `?${params}` : "";
   return fetchJson<RegiaScanResponse>(`/api/regia/scan${query}`);
 }
+
+/**
+ * URL of `GET /api/regia/change-file`: one allowlisted file of a change.
+ *
+ * The server resolves the change through the registry and the file name
+ * through its allowlist, so neither name is ever joined into a path here.
+ */
+export function regiaChangeFileUrl(progetto: string, change: string, file = "plan.html"): string {
+  return `/api/regia/change-file?${new URLSearchParams({ progetto, change, file })}`;
+}
+
+/** `GET /api/regia/change-file`: the file text and the content type the server declared. */
+export async function fetchRegiaChangeFile(
+  progetto: string,
+  change: string,
+  file = "plan.html",
+): Promise<{ text: string; contentType: string } | null> {
+  try {
+    const res = await fetch(regiaChangeFileUrl(progetto, change, file));
+    if (!res.ok) return null;
+    return { text: await res.text(), contentType: res.headers.get("content-type") ?? "" };
+  } catch {
+    return null;
+  }
+}

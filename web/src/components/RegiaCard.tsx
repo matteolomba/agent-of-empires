@@ -11,6 +11,7 @@ interface Props {
   onDragEnd: () => void;
   onReset: () => void;
   onAzione: (azione: string) => void;
+  onOpen?: () => void;
   azioneBusy: boolean;
 }
 
@@ -27,6 +28,7 @@ export function BoardCard({
   onDragEnd,
   onReset,
   onAzione,
+  onOpen,
   azioneBusy,
 }: Props) {
   const href = card.path
@@ -51,6 +53,12 @@ export function BoardCard({
           <a
             href={href}
             title={card.path}
+            onClick={(event) => {
+              if (onOpen) {
+                event.preventDefault();
+                onOpen();
+              }
+            }}
             className="min-w-0 flex-1 truncate font-mono text-[12px] text-text-primary underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
           >
             {card.change}
