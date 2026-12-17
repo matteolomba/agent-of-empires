@@ -10,6 +10,7 @@ const board = {
       {
         change: "uno",
         progetto: "alpha",
+        path: "/a/openspec/changes/uno",
         stato: "in corso",
         fetta: "1.1",
         sessioni: [],
@@ -90,6 +91,18 @@ test("activating a tab updates the URL and moves focus to the panel", async ({ p
   await expect(page).toHaveURL(/tab=knowledge/);
   await expect(page.getByRole("tabpanel")).toBeFocused();
   await expect(page.getByText("Knowledge uno")).toBeVisible();
+});
+
+test("opens the change link with Enter", async ({ page }) => {
+  await page.route("**/api/regia/change-file*", (r) => r.fulfill({ contentType: "text/html", body: "<p>plan</p>" }));
+  await page.goto("/board");
+
+  const link = page.getByRole("link", { name: "uno" });
+  await link.focus();
+  const request = page.waitForRequest((req) => req.url().includes("/api/regia/change-file"));
+  await page.keyboard.press("Enter");
+
+  expect((await request).url()).toContain("change=uno");
 });
 
 test("arrow keys move between tabs and follow the URL", async ({ page }) => {

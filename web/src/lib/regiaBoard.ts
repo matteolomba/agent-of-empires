@@ -31,6 +31,8 @@ export interface RegiaCard {
   mappa: string;
   /** Set when a manual move put the card in another column. */
   spostata?: boolean;
+  /** Change directory, for the plan and change-file links; absent on old servers. */
+  path?: string;
 }
 
 /** One archived change. */
@@ -178,10 +180,7 @@ export interface RegiaAzioneRequest {
 }
 
 /** Knowledge items of one project, or every item when `progetto` is empty. */
-export function filtraKnowledgeItems(
-  items: RegiaKnowledgeItem[],
-  progetto: string,
-): RegiaKnowledgeItem[] {
+export function filtraKnowledgeItems(items: RegiaKnowledgeItem[], progetto: string): RegiaKnowledgeItem[] {
   return progetto === "" ? items : items.filter((item) => item.progetto === progetto);
 }
 
