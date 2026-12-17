@@ -1182,6 +1182,27 @@ mod tests {
         assert!(change_file_for(&registry, "alpha", "uno", Some("plan.html")).is_none());
     }
 
+    #[tokio::test]
+    async fn board_stream_serves_event_stream_and_forwards_a_board_signal() {
+        let response = board_stream().await.into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+
+        let mut body = response.into_body().into_data_stream();
+        crate::regia::events::board_changed();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(1), body.next())
+            .await
+            .expect("a frame within a second")
+            .expect("one frame")
+            .expect("readable frame");
+        let testo = String::from_utf8_lossy(&frame);
+        assert!(testo.contains("event: board"), "{testo}");
+        assert!(testo.contains("data: aggiorna"), "{testo}");
+    }
+
     #[test]
     fn query_roots_accept_one_repeated_and_encoded_values() {
         assert_eq!(
