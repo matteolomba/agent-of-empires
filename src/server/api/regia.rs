@@ -201,6 +201,10 @@ pub struct AzioniBody {
     /// Optional model, only honored by actions that accept one.
     #[serde(default)]
     pub modello: Option<String>,
+    /// Board project of the change; disambiguates a change id shared by
+    /// several projects. Absent from older clients.
+    #[serde(default)]
+    pub progetto: Option<String>,
 }
 
 /// Why an action request was refused before touching the queue.
@@ -266,8 +270,12 @@ fn id_azione(sessione: &str, change: &str) -> String {
 fn risolvi_change<'a>(
     registro: &'a Registry,
     change: &str,
+    progetto: Option<&str>,
 ) -> Result<&'a VoceRegistro, ErroreAzione> {
-    let mut trovate = registro.voci.iter().filter(|voce| voce.id == change);
+    let mut trovate = registro
+        .voci
+        .iter()
+        .filter(|voce| voce.id == change && progetto.is_none_or(|nome| voce.progetto == nome));
     match (trovate.next(), trovate.next()) {
         (Some(voce), None) => Ok(voce),
         (None, _) => Err(ErroreAzione::ChangeSconosciuta(change.to_string())),
@@ -425,7 +433,8 @@ fn accoda_dal_web(
     }
     let (bersaglio, progetto_path) = match body.kind {
         KindAzioni::Change => {
-            let voce_registro = risolvi_change(&registro, &body.change)?.clone();
+            let voce_registro =
+                risolvi_change(&registro, &body.change, body.progetto.as_deref())?.clone();
             let progetto_path = voce_registro.progetto_path.clone();
             (Bersaglio::Change(voce_registro), Some(progetto_path))
         }
@@ -747,19 +756,28 @@ fn change_file_content_type(path: &Path) -> &'static str {
     }
 }
 
-/// Resolve one allowlisted file inside a change directory. Both sides are
-/// canonicalized, so `..` and a symlink pointing outside are refused; a
-/// missing plan falls back to the change files the web can render.
-fn resolve_change_file(change_dir: &Path, file: Option<&str>) -> Option<PathBuf> {
-    let root = change_dir.canonicalize().ok()?;
+/// Resolve one allowlisted file inside a change directory, which must stay
+/// under its project root. Everything is canonicalized, so `..` and symlinks
+/// pointing outside are refused; a missing plan falls back to the change
+/// files the web can render.
+fn resolve_change_file(
+    change_dir: &Path,
+    project_root: &Path,
+    file: Option<&str>,
+) -> Option<PathBuf> {
+    let root = project_root.canonicalize().ok()?;
+    let change = change_dir.canonicalize().ok()?;
+    if !change.starts_with(&root) {
+        return None;
+    }
     let candidates: Vec<&str> = match file {
         None | Some("plan.html") => CHANGE_FILES.to_vec(),
         Some(name) if CHANGE_FILES.contains(&name) => vec![name],
         Some(_) => return None,
     };
     candidates.into_iter().find_map(|name| {
-        let path = root.join(name).canonicalize().ok()?;
-        (path.starts_with(&root) && path.is_file()).then_some(path)
+        let path = change.join(name).canonicalize().ok()?;
+        (path.starts_with(&change) && path.is_file()).then_some(path)
     })
 }
 
@@ -776,7 +794,11 @@ fn change_file_for(
         .voci
         .iter()
         .find(|voce| voce.progetto == progetto && voce.id == change)?;
-    let path = resolve_change_file(Path::new(&voce.change_path), file)?;
+    let path = resolve_change_file(
+        Path::new(&voce.change_path),
+        Path::new(&voce.progetto_path),
+        file,
+    )?;
     let content_type = change_file_content_type(&path);
     Some((path, content_type))
 }
@@ -803,6 +825,29 @@ async fn serve_change_file(
     .await?
 }
 
+/// The response for one resolved change file: explicit content type, no
+/// sniffing, and for HTML a sandbox CSP plus same-origin framing (the
+/// dashboard iframes it; the global policy is `DENY`).
+fn change_file_response(body: Vec<u8>, content_type: &'static str) -> Response {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if content_type.starts_with("text/html") {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox allow-scripts"),
+        );
+        headers.insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+    }
+    (headers, body).into_response()
+}
+
 /// `GET /api/regia/change-file`: one allowlisted file of a change, confined
 /// to its directory. HTML is served under a `sandbox` CSP so even a direct
 /// navigation cannot reach the dashboard's origin.
@@ -812,21 +857,7 @@ pub async fn change_file(
     Query(query): Query<ChangeFileQuery>,
 ) -> Response {
     match serve_change_file(&state, query).await {
-        Ok(Some((body, content_type))) => {
-            let mut headers = HeaderMap::new();
-            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
-            headers.insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            );
-            if content_type.starts_with("text/html") {
-                headers.insert(
-                    header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static("sandbox allow-scripts"),
-                );
-            }
-            (headers, body).into_response()
-        }
+        Ok(Some((body, content_type))) => change_file_response(body, content_type),
         Ok(None) => failed(
             StatusCode::NOT_FOUND,
             "change_file_not_found",
@@ -1070,10 +1101,10 @@ mod tests {
             voci: vec![voce_registro("c1", "p")],
         };
         assert!(matches!(
-            risolvi_change(&registro, "manca"),
+            risolvi_change(&registro, "manca", None),
             Err(ErroreAzione::ChangeSconosciuta(_))
         ));
-        assert_eq!(risolvi_change(&registro, "c1").unwrap().progetto, "p");
+        assert_eq!(risolvi_change(&registro, "c1", None).unwrap().progetto, "p");
     }
 
     #[tokio::test]
@@ -1087,6 +1118,7 @@ mod tests {
             change: "c1".to_string(),
             kind: KindAzioni::Change,
             modello: None,
+            progetto: None,
         };
         let response = azioni(State(state), Ok(Json(body))).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -1120,18 +1152,9 @@ mod tests {
         Registry {
             schema: 1,
             voci: vec![VoceRegistro {
-                id: "uno".to_string(),
-                progetto: "alpha".to_string(),
                 progetto_path: change_path.display().to_string(),
                 change_path: change_path.display().to_string(),
-                stato: crate::regia::registry::Stato::InCorso,
-                tasks_totali: 0,
-                tasks_fatte: 0,
-                fette: Vec::new(),
-                fette_bloccate: Vec::new(),
-                file: Vec::new(),
-                capacita: Vec::new(),
-                decisioni_aperte: Vec::new(),
+                ..voce_registro("uno", "alpha")
             }],
         }
     }
@@ -1180,6 +1203,102 @@ mod tests {
         let registry = change_registry(dir.path());
 
         assert!(change_file_for(&registry, "alpha", "uno", Some("plan.html")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn change_file_refuses_a_change_dir_symlinked_outside_the_project() {
+        let project = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        fs::write(outside.path().join("plan.html"), "<p>fuori</p>").unwrap();
+        std::os::unix::fs::symlink(outside.path(), project.path().join("changes")).unwrap();
+        let registry = Registry {
+            schema: 1,
+            voci: vec![VoceRegistro {
+                progetto_path: project.path().display().to_string(),
+                change_path: project.path().join("changes").display().to_string(),
+                ..voce_registro("uno", "alpha")
+            }],
+        };
+
+        assert!(change_file_for(&registry, "alpha", "uno", Some("plan.html")).is_none());
+    }
+
+    #[test]
+    fn a_project_name_resolves_an_ambiguous_change() {
+        let registro = Registry {
+            schema: 1,
+            voci: vec![voce_registro("uno", "alpha"), voce_registro("uno", "beta")],
+        };
+
+        assert!(matches!(
+            risolvi_change(&registro, "uno", None),
+            Err(ErroreAzione::ChangeAmbigua(_))
+        ));
+        assert_eq!(
+            risolvi_change(&registro, "uno", Some("beta"))
+                .unwrap()
+                .progetto,
+            "beta"
+        );
+        assert!(matches!(
+            risolvi_change(&registro, "uno", Some("gamma")),
+            Err(ErroreAzione::ChangeSconosciuta(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn change_file_html_is_frameable_only_by_its_origin() {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route(
+                "/html",
+                axum::routing::get(|| async {
+                    change_file_response(b"<p>piano</p>".to_vec(), "text/html; charset=utf-8")
+                }),
+            )
+            .route(
+                "/md",
+                axum::routing::get(|| async {
+                    change_file_response(b"# proposta".to_vec(), "text/markdown; charset=utf-8")
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                crate::server::access::security_headers,
+            ));
+        let get = |path: &str| {
+            axum::http::Request::get(path)
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let header = |response: &Response, name: &str| {
+            response
+                .headers()
+                .get(name)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let response = app.clone().oneshot(get("/html")).await.unwrap();
+        assert_eq!(
+            header(&response, "content-type"),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(header(&response, "x-content-type-options"), "nosniff");
+        assert_eq!(header(&response, "x-frame-options"), "SAMEORIGIN");
+        assert_eq!(
+            header(&response, "content-security-policy"),
+            "sandbox allow-scripts"
+        );
+
+        let response = app.oneshot(get("/md")).await.unwrap();
+        assert_eq!(
+            header(&response, "content-type"),
+            "text/markdown; charset=utf-8"
+        );
+        assert_eq!(header(&response, "x-frame-options"), "DENY");
     }
 
     #[tokio::test]

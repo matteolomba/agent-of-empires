@@ -127,9 +127,12 @@ async fn aggiorna_snapshot_knowledge(state: &AppState, client: &ClientBrain) {
         .regia_knowledge
         .write()
         .unwrap_or_else(|veleno| veleno.into_inner());
+    let cambiato;
     match esito {
         Ok(items) => {
-            snapshot.items = elementi_aperti(items);
+            let items = elementi_aperti(items);
+            cambiato = snapshot.items != items || snapshot.errore.is_some();
+            snapshot.items = items;
             snapshot.errore = None;
             snapshot.aggiornato_il = Some(approvals::now_utc_iso8601());
         }
@@ -139,11 +142,17 @@ async fn aggiorna_snapshot_knowledge(state: &AppState, client: &ClientBrain) {
                 %error,
                 "knowledge source refresh failed; board section degraded"
             );
-            snapshot.errore = Some(error.to_string());
+            let messaggio = error.to_string();
+            cambiato = snapshot.errore.as_deref() != Some(messaggio.as_str());
+            snapshot.errore = Some(messaggio);
         }
     }
     drop(snapshot);
-    crate::regia::events::board_changed();
+    // The snapshot is refreshed every tick; the web reloads only when it
+    // really changed, or the stream would be a 15 s poll.
+    if cambiato {
+        crate::regia::events::board_changed();
+    }
 }
 
 /// Fetches the dispatch context (knowledge/memory references) of every
