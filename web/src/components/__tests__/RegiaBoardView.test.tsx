@@ -123,7 +123,7 @@ describe("RegiaBoardView (board tab)", () => {
     fireEvent.click(firstAction!);
 
     await waitFor(() =>
-      expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([{ azione: "miglioramenti", change: "uno" }]),
+      expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([{ azione: "miglioramenti", change: "uno", progetto: "alpha" }]),
     );
   });
 

@@ -174,7 +174,7 @@ describe("useRegiaBoard", () => {
     });
 
     expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([
-      { azione: "implementa", change: "uno", modello: "m1" },
+      { azione: "implementa", change: "uno", progetto: "alpha", modello: "m1" },
     ]);
     expect(result.current.esiti[cardKey({ progetto: "alpha", change: "uno" })]?.messaggio).toBe(
       "implementa accodata per uno",
@@ -192,7 +192,7 @@ describe("useRegiaBoard", () => {
     });
 
     expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([
-      { azione: "bug", change: "item-1", kind: "item" },
+      { azione: "bug", change: "item-1", progetto: "alpha", kind: "item" },
     ]);
   });
 
@@ -298,6 +298,46 @@ describe("useRegiaBoard", () => {
 
     act(() => result.current.fineDrag());
     await waitFor(() => expect(calls()).toBe(prima + 1));
+  });
+
+  it("discards a board answer that arrives out of order", async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    let boardCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/board") {
+          boardCalls += 1;
+          if (boardCalls === 2) {
+            await gate;
+            return json({ ...board, colonne: { ...board.colonne, pianificato: [{ ...card, change: "vecchia" }] } });
+          }
+          return json({
+            ...board,
+            colonne: { ...board.colonne, pianificato: [{ ...card, change: `nuova-${boardCalls}` }] },
+          });
+        }
+        if (url === "/api/progetti") return json({ progetti: [] });
+        return json(approvazioni);
+      }),
+    );
+    const { result } = renderHook(() => useRegiaBoard());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let slow: Promise<void> = Promise.resolve();
+    act(() => {
+      slow = result.current.ricarica();
+    });
+    act(() => {
+      void result.current.ricarica();
+    });
+    await waitFor(() => expect(boardCalls).toBe(3));
+
+    release();
+    await act(async () => {
+      await slow;
+    });
+    expect(result.current.board?.colonne.pianificato[0]?.change).toBe("nuova-3");
   });
 
   it("undoes the last move through the server", async () => {

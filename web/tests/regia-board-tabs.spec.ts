@@ -299,6 +299,17 @@ test("shows one status at a time on a phone", async ({ page }) => {
   await expect(page.getByText("uno", { exact: true })).toBeHidden();
 });
 
+test("says when nothing is archived", async ({ page }) => {
+  await page.route("**/api/board*", (r) =>
+    r.fulfill({
+      json: { ...board, archiviate: { voci: [], totale: 0, oggi: 0, settimana: 0, mese: 0, serie: [] } },
+    }),
+  );
+  await page.goto("/board?tab=archive");
+
+  await expect(page.getByText("No archived change yet.")).toBeVisible();
+});
+
 test("arrow keys move between tabs and follow the URL", async ({ page }) => {
   await page.goto("/board");
 

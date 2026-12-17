@@ -38,7 +38,13 @@ export function QueueTab({ approvazioni, errore, azioneBusy, onRefresh }: Props)
           </button>
         </p>
       )}
-      {!approvazioni && !errore && <p className="mt-2 text-meta text-text-dim">Loading queue…</p>}
+      {!approvazioni && !errore && (
+        <div role="status" aria-label="Loading queue" className="mt-2 space-y-1">
+          {[0, 1, 2].map((riga) => (
+            <div key={riga} className="h-4 w-2/3 animate-pulse rounded bg-surface-800" />
+          ))}
+        </div>
+      )}
       {approvazioni && voci.length === 0 && <p className="mt-2 text-meta text-text-dim">No approved action waiting.</p>}
       {voci.length > 0 && (
         <ul className="mt-2 max-h-48 overflow-auto">

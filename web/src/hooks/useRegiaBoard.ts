@@ -48,13 +48,17 @@ export function useRegiaBoard() {
   const draggingRef = useLatestRef(dragging);
   const pendingStream = useRef(false);
   const mounted = useRef(true);
+  // Only the latest board request may paint: a slow reload started before a
+  // move must not overwrite the optimistic state or a newer answer.
+  const loadSeq = useRef(0);
 
   const load = useCallback((): Promise<void> => {
+    const ticket = ++loadSeq.current;
     return new Promise<void>((finish) => {
       void (async () => {
         try {
           const data = await fetchRegiaBoard();
-          if (!mounted.current) return;
+          if (!mounted.current || ticket !== loadSeq.current) return;
           if (data) {
             setBoard(data);
             setError(null);
@@ -184,6 +188,7 @@ export function useRegiaBoard() {
       const richiesta = {
         azione,
         change: card.change,
+        progetto: card.progetto,
         ...(kind === "item" ? { kind } : {}),
         ...(modello.trim() ? { modello: modello.trim() } : {}),
       };

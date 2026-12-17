@@ -9,6 +9,7 @@ import {
   type RegiaArchived,
   type RegiaArchWindow,
 } from "../../lib/regiaBoard";
+import { EmptyState } from "../EmptyState";
 import { BUTTON_SECONDARY_SM, CARD, INPUT } from "../../lib/surfaces";
 
 interface Props {
@@ -19,9 +20,13 @@ interface Props {
 
 /** The archive tab: the counts strip, its histogram and the opened detail. */
 export function ArchiveTab({ arch, finestra, onFinestra }: Props) {
+  // The strip counts are the server's global totals; this filter only
+  // narrows the opened detail list.
   const [archProgetto, setArchProgetto] = useState("");
   const max = serieMax(arch.serie);
   const dettaglio = finestra === null ? [] : filtraArchived(arch, finestra, archProgetto);
+
+  if (arch.totale === 0) return <EmptyState titolo="No archived change yet." />;
 
   return (
     <section className={`${CARD} py-3`}>

@@ -76,9 +76,26 @@ describe("BoardCard", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Secondo agente/ }));
     fireEvent.change(screen.getByLabelText("Custom model id"), { target: { value: "m9" } });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Use custom model" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use custom model" }));
 
     expect(onAzione).toHaveBeenCalledWith("implementa", "m9");
+  });
+
+  it("closes the model dialog with Escape and returns focus to its trigger", () => {
+    renderCard();
+
+    const trigger = screen.getByRole("button", { name: /Secondo agente/ });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Model for the second agent" })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps the outcome region mounted for announcements", () => {
+    renderCard();
+    expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("is reachable by keyboard", () => {

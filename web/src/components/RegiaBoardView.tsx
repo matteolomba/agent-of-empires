@@ -99,6 +99,12 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
 
   /** Activating a tab moves the reader to its panel; arrow keys stay in the tablist. */
   const selezionaTab = (tab: RegiaTab) => {
+    // Re-activating the current tab must not leave a pending focus request
+    // that a later arrow-key change would consume.
+    if (tab === params.tab) {
+      focusPanel.current = null;
+      return;
+    }
     focusPanel.current = tab;
     setTab(tab);
   };
@@ -159,7 +165,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
             type="button"
             role="tab"
             aria-selected={params.tab === tab}
-            aria-controls={`regia-panel-${tab}`}
+            aria-controls={params.tab === tab ? `regia-panel-${tab}` : undefined}
             tabIndex={params.tab === tab ? 0 : -1}
             onClick={() => selezionaTab(tab)}
             onKeyDown={(event) => onTabKeyDown(event, tab)}
