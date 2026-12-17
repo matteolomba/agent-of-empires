@@ -17,7 +17,7 @@ const card: RegiaCardData = {
   mappa: "non avviato",
 };
 
-function renderCard(overrides: Partial<RegiaCardData> = {}, azioneBusy = false, onOpen?: () => void) {
+function renderCard(overrides: Partial<RegiaCardData> = {}, azioneInCorso?: string, onOpen?: () => void) {
   const onAzione = vi.fn();
   render(
     <BoardCard
@@ -30,7 +30,8 @@ function renderCard(overrides: Partial<RegiaCardData> = {}, azioneBusy = false, 
       onReset={vi.fn()}
       onAzione={onAzione}
       onOpen={onOpen}
-      azioneBusy={azioneBusy}
+      azioneInCorso={azioneInCorso}
+      modelli={[]}
     />,
   );
   return { onAzione };
@@ -54,11 +55,30 @@ describe("BoardCard", () => {
 
   it("opens the preview instead of navigating when the board wires it", () => {
     const onOpen = vi.fn();
-    renderCard({ path: "/p" }, false, onOpen);
+    renderCard({ path: "/p" }, undefined, onOpen);
 
     const notCancelled = fireEvent.click(screen.getByRole("link", { name: "uno" }));
     expect(notCancelled).toBe(false);
     expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("dispatches the second agent with the model picked in the popover", () => {
+    const { onAzione } = renderCard();
+
+    fireEvent.click(screen.getByRole("button", { name: /Secondo agente/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Default model" }));
+
+    expect(onAzione).toHaveBeenCalledWith("implementa", "");
+  });
+
+  it("accepts a custom model id", () => {
+    const { onAzione } = renderCard();
+
+    fireEvent.click(screen.getByRole("button", { name: /Secondo agente/ }));
+    fireEvent.change(screen.getByLabelText("Custom model id"), { target: { value: "m9" } });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Use custom model" }));
+
+    expect(onAzione).toHaveBeenCalledWith("implementa", "m9");
   });
 
   it("is reachable by keyboard", () => {
@@ -78,7 +98,7 @@ describe("BoardCard", () => {
   });
 
   it("queues an action and disables every action while one runs", () => {
-    const { onAzione } = renderCard({}, true);
+    const { onAzione } = renderCard({}, "miglioramenti");
 
     const action = screen.getByRole("button", { name: "Miglioramenti" });
     expect(action).toHaveProperty("disabled", true);

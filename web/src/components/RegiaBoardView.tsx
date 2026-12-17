@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, type KeyboardEvent } from "react";
 
 import { useRegiaBoard } from "../hooks/useRegiaBoard";
 import { REGIA_TABS, useRegiaBoardParams, type RegiaTab } from "../hooks/useRegiaBoardParams";
@@ -49,13 +49,10 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
     ricarica,
     approvazioni,
     azioneBusy,
-    azioneErrore,
-    azioneOk,
+    esiti,
     inviaAzione,
     ricaricaApprovazioni,
   } = useRegiaBoard();
-  const [modelloScelto, setModelloScelto] = useState("");
-  const [modelloCustom, setModelloCustom] = useState("");
   // The tab whose panel takes focus after the next render; arrow keys leave it null.
   const focusPanel = useRef<RegiaTab | null>(null);
   useEffect(() => {
@@ -69,7 +66,6 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
       (approvazioni?.voci ?? []).map((voce) => voce.modello?.trim() ?? "").filter((modello) => modello !== ""),
     ),
   ].sort();
-  const modello = modelloScelto === "__custom" ? modelloCustom : modelloScelto;
 
   if (loading && !board) {
     return <p className="px-4 py-6 text-meta text-text-dim md:px-8">Loading board…</p>;
@@ -122,29 +118,6 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
             </option>
           ))}
         </select>
-        <select
-          value={modelloScelto}
-          onChange={(event) => setModelloScelto(event.target.value)}
-          className={`${INPUT} w-auto max-w-[14rem]`}
-          aria-label="Model for the next action (second agent only)"
-        >
-          <option value="">Default model</option>
-          {modelli.map((nome) => (
-            <option key={nome} value={nome}>
-              {nome}
-            </option>
-          ))}
-          <option value="__custom">Custom…</option>
-        </select>
-        {modelloScelto === "__custom" && (
-          <input
-            value={modelloCustom}
-            onChange={(event) => setModelloCustom(event.target.value)}
-            placeholder="model id"
-            aria-label="Custom model id"
-            className={`${INPUT} w-auto max-w-[12rem]`}
-          />
-        )}
         <button type="button" className={BUTTON_SECONDARY_SM} onClick={() => void ricarica()} disabled={busy}>
           Refresh
         </button>
@@ -194,8 +167,6 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
           </p>
         )}
         {error && <p className="text-meta text-status-error">{error}</p>}
-        {azioneErrore && <p className="text-meta text-status-error">{azioneErrore}</p>}
-        {azioneOk && <p className="text-meta text-status-fresh-idle">{azioneOk}</p>}
 
         <section
           id={`regia-panel-${params.tab}`}
@@ -211,9 +182,11 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
               locked={locked}
               busy={busy}
               azioneBusy={azioneBusy}
+              esiti={esiti}
+              modelli={modelli}
               onSposta={(card, colonna) => void sposta(card, colonna)}
               onReimposta={(card) => void reimposta(card)}
-              onAzione={(change, azione) => void inviaAzione(change, azione, modello)}
+              onAzione={(card, azione, modello) => void inviaAzione(card, azione, modello)}
             />
           )}
           {params.tab === "knowledge" &&
@@ -224,7 +197,11 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
                 locked={locked}
                 busy={busy}
                 azioneBusy={azioneBusy}
-                onAzione={(itemId, azione) => void inviaAzione(itemId, azione, modello, "item")}
+                esiti={esiti}
+                modelli={modelli}
+                onAzione={(item, azione, modello) =>
+                  void inviaAzione({ progetto: item.progetto, change: item.id }, azione, modello, "item")
+                }
               />
             ) : (
               <p className="text-meta text-text-dim">No knowledge source on this server.</p>
@@ -235,7 +212,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
           {params.tab === "queue" && (
             <QueueTab
               approvazioni={approvazioni}
-              azioneBusy={azioneBusy}
+              azioneBusy={Object.keys(azioneBusy).length > 0}
               onRefresh={() => void ricaricaApprovazioni()}
             />
           )}

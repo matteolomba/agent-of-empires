@@ -1,6 +1,8 @@
 import type { DragEvent } from "react";
 
-import { REGIA_AZIONI, type RegiaCard } from "../lib/regiaBoard";
+import type { EsitoAzione } from "../hooks/useRegiaBoard";
+import type { RegiaCard } from "../lib/regiaBoard";
+import { CardActions } from "./CardActions";
 
 interface Props {
   card: RegiaCard;
@@ -10,9 +12,11 @@ interface Props {
   onDragStart: (event: DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
   onReset: () => void;
-  onAzione: (azione: string) => void;
+  onAzione: (azione: string, modello: string) => void;
   onOpen?: () => void;
-  azioneBusy: boolean;
+  azioneInCorso?: string;
+  esito?: EsitoAzione;
+  modelli: string[];
 }
 
 /**
@@ -29,7 +33,9 @@ export function BoardCard({
   onReset,
   onAzione,
   onOpen,
-  azioneBusy,
+  azioneInCorso,
+  esito,
+  modelli,
 }: Props) {
   const href = card.path
     ? `/api/regia/change-file?${new URLSearchParams({
@@ -87,19 +93,14 @@ export function BoardCard({
           </button>
         )}
       </div>
-      <div className="mt-2 flex flex-wrap gap-1">
-        {REGIA_AZIONI.map((azione) => (
-          <button
-            key={azione.valore}
-            type="button"
-            onClick={() => onAzione(azione.valore)}
-            disabled={locked || busy || azioneBusy}
-            className="cursor-pointer rounded border border-surface-700/60 px-1.5 py-0.5 text-[10px] text-text-secondary hover:border-brand-500 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {azione.titolo}
-          </button>
-        ))}
-      </div>
+      <CardActions
+        locked={locked}
+        busy={busy}
+        azioneInCorso={azioneInCorso}
+        esito={esito}
+        modelli={modelli}
+        onAzione={onAzione}
+      />
     </article>
   );
 }

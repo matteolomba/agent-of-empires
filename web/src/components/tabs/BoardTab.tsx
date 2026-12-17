@@ -3,6 +3,7 @@ import { useState, type DragEvent } from "react";
 import { ChangePreview } from "../ChangePreview";
 import { BoardCard } from "../RegiaCard";
 import { RegiaScanPanel } from "../RegiaScanPanel";
+import type { EsitoAzione } from "../../hooks/useRegiaBoard";
 import {
   cardKey,
   filtraCards,
@@ -36,14 +37,27 @@ interface Props {
   progetto: string;
   locked: boolean;
   busy: boolean;
-  azioneBusy: boolean;
+  azioneBusy: Record<string, string>;
+  esiti: Record<string, EsitoAzione>;
+  modelli: string[];
   onSposta: (card: { progetto: string; change: string }, colonna: RegiaColonna) => void;
   onReimposta: (card: { progetto: string; change: string }) => void;
-  onAzione: (change: string, azione: string) => void;
+  onAzione: (card: { progetto: string; change: string }, azione: string, modello: string) => void;
 }
 
 /** The kanban tab: the columns with their cards and the compact scan panel. */
-export function BoardTab({ board, progetto, locked, busy, azioneBusy, onSposta, onReimposta, onAzione }: Props) {
+export function BoardTab({
+  board,
+  progetto,
+  locked,
+  busy,
+  azioneBusy,
+  esiti,
+  modelli,
+  onSposta,
+  onReimposta,
+  onAzione,
+}: Props) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<RegiaColonna | null>(null);
   const [preview, setPreview] = useState<{ progetto: string; change: string } | null>(null);
@@ -108,9 +122,11 @@ export function BoardTab({ board, progetto, locked, busy, azioneBusy, onSposta, 
                     setDropTarget(null);
                   }}
                   onReset={() => void onReimposta(card)}
-                  onAzione={(azione) => onAzione(card.change, azione)}
+                  onAzione={(azione, modello) => onAzione(card, azione, modello)}
                   onOpen={() => setPreview({ progetto: card.progetto, change: card.change })}
-                  azioneBusy={azioneBusy}
+                  azioneInCorso={azioneBusy[cardKey(card)]}
+                  esito={esiti[cardKey(card)]}
+                  modelli={modelli}
                 />
               ))}
             </section>

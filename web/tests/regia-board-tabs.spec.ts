@@ -105,6 +105,34 @@ test("opens the change link with Enter", async ({ page }) => {
   await expect(page).toHaveURL(/\/board/);
 });
 
+test("queues an action and links the session it names", async ({ page }) => {
+  await page.route("**/api/regia/azioni", (r) =>
+    r.fulfill({
+      json: {
+        id: "s1|uno",
+        sessione: "s1",
+        progetto: "alpha",
+        change: "uno",
+        fetta: "1.1",
+        titolo: "Uno",
+        testo: "prompt",
+        stato: "approvata",
+        approvata_il: "2026-12-17",
+        tentativi: 0,
+        ultimo_esito: "",
+      },
+    }),
+  );
+  await page.goto("/board");
+
+  await page.getByRole("button", { name: "Miglioramenti" }).click();
+
+  await expect(page.getByRole("status").filter({ hasText: "accodata" })).toContainText(
+    "miglioramenti accodata per uno",
+  );
+  await expect(page.getByRole("link", { name: "Open session" })).toHaveAttribute("href", "/session/s1");
+});
+
 test("arrow keys move between tabs and follow the URL", async ({ page }) => {
   await page.goto("/board");
 

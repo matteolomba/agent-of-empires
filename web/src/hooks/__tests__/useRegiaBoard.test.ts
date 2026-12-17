@@ -7,7 +7,13 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { useRegiaBoard } from "../useRegiaBoard";
-import type { RegiaApprovazioniResponse, RegiaBoardResponse, RegiaCard, RegiaVoceCoda } from "../../lib/regiaBoard";
+import {
+  cardKey,
+  type RegiaApprovazioniResponse,
+  type RegiaBoardResponse,
+  type RegiaCard,
+  type RegiaVoceCoda,
+} from "../../lib/regiaBoard";
 
 const card: RegiaCard = {
   change: "uno",
@@ -58,10 +64,10 @@ const approvazioni: RegiaApprovazioniResponse = {
 const json = (body: unknown) => new Response(JSON.stringify(body));
 
 /** Route the requests the hook makes; `overrides` replace a URL's answer. */
-function stubFetch(overrides: Record<string, () => Response> = {}) {
+function stubFetch(overrides: Record<string, () => Response | Promise<Response>> = {}) {
   const fetchMock = vi.fn(async (url: string) => {
     const override = overrides[url];
-    if (override) return override();
+    if (override) return await override();
     if (url === "/api/board") return json(board);
     if (url === "/api/progetti") return json({ progetti: [{ nome: "alpha", path: "/p", piani: 1, per_stato: {} }] });
     if (url === "/api/regia/approvazioni") return json(approvazioni);
@@ -138,14 +144,16 @@ describe("useRegiaBoard", () => {
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     await act(async () => {
-      await result.current.inviaAzione("uno", "implementa", "m1");
+      await result.current.inviaAzione({ progetto: "alpha", change: "uno" }, "implementa", "m1");
     });
 
     expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([
       { azione: "implementa", change: "uno", modello: "m1" },
     ]);
-    expect(result.current.azioneOk).toBe("implementa accodata per uno");
-    expect(result.current.azioneBusy).toBe(false);
+    expect(result.current.esiti[cardKey({ progetto: "alpha", change: "uno" })]?.messaggio).toBe(
+      "implementa accodata per uno",
+    );
+    expect(result.current.azioneBusy).toEqual({});
   });
 
   it("marks a knowledge item as such when queueing its action", async () => {
@@ -154,12 +162,46 @@ describe("useRegiaBoard", () => {
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     await act(async () => {
-      await result.current.inviaAzione("item-1", "bug", "", "item");
+      await result.current.inviaAzione({ progetto: "alpha", change: "item-1" }, "bug", "", "item");
     });
 
     expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([
       { azione: "bug", change: "item-1", kind: "item" },
     ]);
+  });
+
+  it("keeps one busy card from blocking another", async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const fetchMock = stubFetch({
+      "/api/regia/azioni": async () => {
+        await gate;
+        return json(voce);
+      },
+    });
+    const { result } = renderHook(() => useRegiaBoard());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    const uno = { progetto: "alpha", change: "uno" };
+    const due = { progetto: "alpha", change: "due" };
+    let first: Promise<void> = Promise.resolve();
+    let second: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.inviaAzione(uno, "implementa", "");
+      second = result.current.inviaAzione(due, "bug", "");
+    });
+
+    await waitFor(() => expect(result.current.azioneBusy[cardKey(uno)]).toBe("implementa"));
+    expect(result.current.azioneBusy[cardKey(due)]).toBe("bug");
+    expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toHaveLength(2);
+
+    release();
+    await act(async () => {
+      await Promise.all([first, second]);
+    });
+
+    expect(result.current.esiti[cardKey(uno)]?.errore).toBe(false);
+    expect(result.current.esiti[cardKey(due)]?.errore).toBe(false);
+    expect(result.current.azioneBusy).toEqual({});
   });
 
   it("undoes the last move through the server", async () => {

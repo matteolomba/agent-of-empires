@@ -9,12 +9,21 @@ import {
   undoRegiaMove,
 } from "../lib/api";
 import {
+  cardKey,
   moveCard,
   type RegiaApprovazioniResponse,
   type RegiaBoardResponse,
   type RegiaColonna,
   type RegiaProject,
 } from "../lib/regiaBoard";
+
+/** Outcome of one card action, shown on the card it belongs to. */
+export interface EsitoAzione {
+  messaggio: string;
+  errore: boolean;
+  /** Session the action was queued for, when the server named a real one. */
+  sessione?: string;
+}
 
 /**
  * Board snapshot plus the moves both the view and the undo button share.
@@ -28,9 +37,8 @@ export function useRegiaBoard() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [approvazioni, setApprovazioni] = useState<RegiaApprovazioniResponse | null>(null);
-  const [azioneBusy, setAzioneBusy] = useState(false);
-  const [azioneErrore, setAzioneErrore] = useState<string | null>(null);
-  const [azioneOk, setAzioneOk] = useState<string | null>(null);
+  const [azioneBusy, setAzioneBusy] = useState<Record<string, string>>({});
+  const [esiti, setEsiti] = useState<Record<string, EsitoAzione>>({});
   const mounted = useRef(true);
 
   const load = useCallback((): Promise<void> => {
@@ -75,26 +83,44 @@ export function useRegiaBoard() {
 
   /** Queues one action for a card or a knowledge item; the click is the recorded approval. */
   const inviaAzione = useCallback(
-    async (change: string, azione: string, modello: string, kind?: "change" | "item") => {
-      if (azioneBusy) return;
-      setAzioneBusy(true);
-      setAzioneErrore(null);
-      setAzioneOk(null);
+    async (card: { progetto: string; change: string }, azione: string, modello: string, kind?: "change" | "item") => {
+      const chiave = cardKey(card);
+      if (azioneBusy[chiave]) return;
+      setAzioneBusy((current) => ({ ...current, [chiave]: azione }));
+      setEsiti((current) => {
+        const next = { ...current };
+        delete next[chiave];
+        return next;
+      });
       const richiesta = {
         azione,
-        change,
+        change: card.change,
         ...(kind === "item" ? { kind } : {}),
         ...(modello.trim() ? { modello: modello.trim() } : {}),
       };
       const reply = await inviaRegiaAzione(richiesta);
       if (!mounted.current) return;
-      if (reply) {
-        setAzioneOk(`${azione} accodata per ${change}`);
-        await loadApprovazioni();
-      } else {
-        setAzioneErrore(`Azione ${azione} non accodata per ${change} (cap pieno o errore)`);
+      setEsiti((current) => ({
+        ...current,
+        [chiave]: reply
+          ? {
+              messaggio: `${azione} accodata per ${card.change}`,
+              errore: false,
+              ...(reply.sessione && reply.sessione !== "web" ? { sessione: reply.sessione } : {}),
+            }
+          : {
+              messaggio: `Azione ${azione} non accodata per ${card.change} (cap pieno o errore)`,
+              errore: true,
+            },
+      }));
+      if (reply) await loadApprovazioni();
+      if (mounted.current) {
+        setAzioneBusy((current) => {
+          const next = { ...current };
+          delete next[chiave];
+          return next;
+        });
       }
-      if (mounted.current) setAzioneBusy(false);
     },
     [azioneBusy, loadApprovazioni],
   );
@@ -155,8 +181,7 @@ export function useRegiaBoard() {
     ricarica: load,
     approvazioni,
     azioneBusy,
-    azioneErrore,
-    azioneOk,
+    esiti,
     inviaAzione,
     ricaricaApprovazioni: loadApprovazioni,
   };

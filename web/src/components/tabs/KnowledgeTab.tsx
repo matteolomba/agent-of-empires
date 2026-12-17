@@ -1,6 +1,8 @@
+import { CardActions } from "../CardActions";
+import type { EsitoAzione } from "../../hooks/useRegiaBoard";
 import {
+  cardKey,
   filtraKnowledgeItems,
-  REGIA_AZIONI,
   type RegiaKnowledgeItem,
   type RegiaKnowledgeSection,
 } from "../../lib/regiaBoard";
@@ -11,12 +13,14 @@ interface Props {
   progetto: string;
   locked: boolean;
   busy: boolean;
-  azioneBusy: boolean;
-  onAzione: (itemId: string, azione: string) => void;
+  azioneBusy: Record<string, string>;
+  esiti: Record<string, EsitoAzione>;
+  modelli: string[];
+  onAzione: (item: RegiaKnowledgeItem, azione: string, modello: string) => void;
 }
 
 /** The knowledge tab: open central-knowledge items, or the source error. */
-export function KnowledgeTab({ knowledge, progetto, locked, busy, azioneBusy, onAzione }: Props) {
+export function KnowledgeTab({ knowledge, progetto, locked, busy, azioneBusy, esiti, modelli, onAzione }: Props) {
   const items = filtraKnowledgeItems(knowledge.items, progetto);
   return (
     <section className={`${CARD} py-3`}>
@@ -32,16 +36,21 @@ export function KnowledgeTab({ knowledge, progetto, locked, busy, azioneBusy, on
         <p className="mt-2 text-meta text-text-dim">No open knowledge items.</p>
       ) : (
         <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-          {items.map((item) => (
-            <KnowledgeCard
-              key={item.id}
-              item={item}
-              locked={locked}
-              busy={busy}
-              azioneBusy={azioneBusy}
-              onAzione={(azione) => onAzione(item.id, azione)}
-            />
-          ))}
+          {items.map((item) => {
+            const chiave = cardKey({ progetto: item.progetto, change: item.id });
+            return (
+              <KnowledgeCard
+                key={item.id}
+                item={item}
+                locked={locked}
+                busy={busy}
+                azioneInCorso={azioneBusy[chiave]}
+                esito={esiti[chiave]}
+                modelli={modelli}
+                onAzione={(azione, modello) => onAzione(item, azione, modello)}
+              />
+            );
+          })}
         </div>
       )}
     </section>
@@ -52,13 +61,15 @@ interface KnowledgeCardProps {
   item: RegiaKnowledgeItem;
   locked: boolean;
   busy: boolean;
-  azioneBusy: boolean;
-  onAzione: (azione: string) => void;
+  azioneInCorso?: string;
+  esito?: EsitoAzione;
+  modelli: string[];
+  onAzione: (azione: string, modello: string) => void;
 }
 
 /** One knowledge item: same action buttons as a change card, no drag (the
  * kanban moves only cover OpenSpec changes). */
-function KnowledgeCard({ item, locked, busy, azioneBusy, onAzione }: KnowledgeCardProps) {
+function KnowledgeCard({ item, locked, busy, azioneInCorso, esito, modelli, onAzione }: KnowledgeCardProps) {
   return (
     <article className="rounded-lg border border-surface-700/50 bg-surface-900 p-2.5">
       <div className="flex items-baseline gap-1.5">
@@ -76,19 +87,14 @@ function KnowledgeCard({ item, locked, busy, azioneBusy, onAzione }: KnowledgeCa
         <span className="rounded bg-surface-800 px-1.5 py-0.5 text-text-secondary">{item.stato}</span>
         <span className="rounded bg-surface-800 px-1.5 py-0.5 text-text-secondary">{item.categoria}</span>
       </div>
-      <div className="mt-2 flex flex-wrap gap-1">
-        {REGIA_AZIONI.map((azione) => (
-          <button
-            key={azione.valore}
-            type="button"
-            onClick={() => onAzione(azione.valore)}
-            disabled={locked || busy || azioneBusy}
-            className="cursor-pointer rounded border border-surface-700/60 px-1.5 py-0.5 text-[10px] text-text-secondary hover:border-brand-500 hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {azione.titolo}
-          </button>
-        ))}
-      </div>
+      <CardActions
+        locked={locked}
+        busy={busy}
+        azioneInCorso={azioneInCorso}
+        esito={esito}
+        modelli={modelli}
+        onAzione={onAzione}
+      />
     </article>
   );
 }
