@@ -62,3 +62,15 @@ sidebar, diff, notifications, directory browsing, devices, git clone,
 connectivity, or read-only behavior must update
 `tests/coverage-matrix.json` and its applicable test. Copy-only or styling
 changes may use a deferred entry with a reason and linked issue.
+
+## Regia board
+
+The regia board is this fork's own surface. `src/components/RegiaBoardView.tsx`
+is the tab shell and `src/components/tabs/` holds one component per tab; keep
+the navigation state in the URL through `hooks/useRegiaBoardParams.ts` and feed
+every tab from the single `useRegiaBoard` snapshot, because `/api/board`
+returns columns, knowledge and archive together. The change preview renders
+markdown with `react-markdown` and never injects raw HTML; `plan.html` runs
+only in a sandboxed frame. The mocked board spec is
+`tests/regia-board-tabs.spec.ts`, and the project documentation lives in the
+`aoe-docs` repository, not here.
