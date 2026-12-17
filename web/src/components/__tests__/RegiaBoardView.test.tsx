@@ -55,8 +55,10 @@ const voce: RegiaVoceCoda = {
 
 const json = (body: unknown) => new Response(JSON.stringify(body));
 
-function stubFetch() {
+function stubFetch(overrides: Record<string, () => Response> = {}) {
   const fetchMock = vi.fn(async (url: string) => {
+    const override = overrides[url];
+    if (override) return override();
     if (url === "/api/board") return json(board);
     if (url === "/api/progetti")
       return json({
@@ -76,9 +78,9 @@ function stubFetch() {
   return fetchMock;
 }
 
-const renderView = () =>
+const renderView = (entry = "/board") =>
   render(
-    <MemoryRouter initialEntries={["/board"]}>
+    <MemoryRouter initialEntries={[entry]}>
       <RegiaBoardView />
     </MemoryRouter>,
   );
@@ -123,6 +125,37 @@ describe("RegiaBoardView (board tab)", () => {
     await waitFor(() =>
       expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([{ azione: "miglioramenti", change: "uno" }]),
     );
+  });
+
+  it("shows the loading skeleton until the board answers", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    renderView();
+
+    expect(screen.getByRole("status", { name: "Loading board" })).toBeTruthy();
+  });
+
+  it("retries a failed board", async () => {
+    let fail = true;
+    stubFetch({ "/api/board": () => (fail ? new Response("", { status: 500 }) : json(board)) });
+    renderView();
+
+    await screen.findByText("The board could not be loaded.");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("uno");
+  });
+
+  it("retries the knowledge source from its tab", async () => {
+    const knowledgeBoard = { ...board, knowledge: { items: [], errore: "gateway giù" } };
+    const fetchMock = stubFetch({ "/api/board": () => json(knowledgeBoard) });
+    renderView("/board?tab=knowledge");
+
+    expect(await screen.findByText(/Knowledge source unavailable/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url === "/api/board").length).toBeGreaterThan(1));
   });
 
   it("enables undo only when the server has a move history", async () => {

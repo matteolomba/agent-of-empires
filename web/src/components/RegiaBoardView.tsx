@@ -4,6 +4,7 @@ import { useRegiaBoard } from "../hooks/useRegiaBoard";
 import { REGIA_TABS, useRegiaBoardParams, type RegiaTab } from "../hooks/useRegiaBoardParams";
 import { filtraKnowledgeItems, projectNames, REGIA_COLONNE } from "../lib/regiaBoard";
 import { BUTTON_SECONDARY_SM, INPUT } from "../lib/surfaces";
+import { EmptyState } from "./EmptyState";
 import { ArchiveTab } from "./tabs/ArchiveTab";
 import { BoardTab } from "./tabs/BoardTab";
 import { KnowledgeTab } from "./tabs/KnowledgeTab";
@@ -72,10 +73,19 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
   ].sort();
 
   if (loading && !board) {
-    return <p className="px-4 py-6 text-meta text-text-dim md:px-8">Loading board…</p>;
+    return (
+      <div role="status" aria-label="Loading board" className="space-y-3 px-4 py-3 md:px-8">
+        <div className="h-8 w-1/3 animate-pulse rounded bg-surface-800" />
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {REGIA_COLONNE.map((colonna) => (
+            <div key={colonna} className="h-40 animate-pulse rounded-xl border border-surface-700/50 bg-surface-850" />
+          ))}
+        </div>
+      </div>
+    );
   }
   if (!board) {
-    return <p className="px-4 py-6 text-meta text-status-error md:px-8">{error ?? "The board could not be loaded."}</p>;
+    return <EmptyState titolo={error ?? "The board could not be loaded."} onRetry={() => void ricarica()} />;
   }
 
   const cards = REGIA_COLONNE.flatMap((colonna) => board.colonne[colonna]);
@@ -171,7 +181,14 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
             {cityhall ? "CityHall mode: board moves are disabled." : "Read-only mode: board moves are disabled."}
           </p>
         )}
-        {error && <p className="text-meta text-status-error">{error}</p>}
+        {error && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-meta text-status-error">{error}</p>
+            <button type="button" className={BUTTON_SECONDARY_SM} onClick={() => void ricarica()}>
+              Retry
+            </button>
+          </div>
+        )}
 
         <section
           id={`regia-panel-${params.tab}`}
@@ -206,6 +223,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
                 azioneBusy={azioneBusy}
                 esiti={esiti}
                 modelli={modelli}
+                onRetry={() => void ricarica()}
                 onAzione={(item, azione, modello) =>
                   void inviaAzione({ progetto: item.progetto, change: item.id }, azione, modello, "item")
                 }

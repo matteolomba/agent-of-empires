@@ -6,7 +6,7 @@ import {
   type RegiaKnowledgeItem,
   type RegiaKnowledgeSection,
 } from "../../lib/regiaBoard";
-import { CARD } from "../../lib/surfaces";
+import { BUTTON_SECONDARY_SM, CARD } from "../../lib/surfaces";
 
 interface Props {
   knowledge: RegiaKnowledgeSection;
@@ -17,10 +17,22 @@ interface Props {
   esiti: Record<string, EsitoAzione>;
   modelli: string[];
   onAzione: (item: RegiaKnowledgeItem, azione: string, modello: string) => void;
+  /** Reloads the board after a failed knowledge source. */
+  onRetry?: () => void;
 }
 
 /** The knowledge tab: open central-knowledge items, or the source error. */
-export function KnowledgeTab({ knowledge, progetto, locked, busy, azioneBusy, esiti, modelli, onAzione }: Props) {
+export function KnowledgeTab({
+  knowledge,
+  progetto,
+  locked,
+  busy,
+  azioneBusy,
+  esiti,
+  modelli,
+  onAzione,
+  onRetry,
+}: Props) {
   const items = filtraKnowledgeItems(knowledge.items, progetto);
   return (
     <section className={`${CARD} py-3`}>
@@ -30,7 +42,14 @@ export function KnowledgeTab({ knowledge, progetto, locked, busy, azioneBusy, es
         {knowledge.aggiornato_il && <span className="text-meta text-text-dim">updated {knowledge.aggiornato_il}</span>}
       </div>
       {knowledge.errore && (
-        <p className="mt-2 text-meta text-status-error">Knowledge source unavailable: {knowledge.errore}</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <p className="text-meta text-status-error">Knowledge source unavailable: {knowledge.errore}</p>
+          {onRetry && (
+            <button type="button" className={BUTTON_SECONDARY_SM} onClick={onRetry}>
+              Retry
+            </button>
+          )}
+        </div>
       )}
       {items.length === 0 ? (
         <p className="mt-2 text-meta text-text-dim">No open knowledge items.</p>
