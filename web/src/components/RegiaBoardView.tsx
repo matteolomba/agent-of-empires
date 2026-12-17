@@ -48,6 +48,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
     annulla,
     ricarica,
     approvazioni,
+    approvazioniErrore,
     azioneBusy,
     esiti,
     aggiornatoIl,
@@ -218,6 +219,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
           {params.tab === "queue" && (
             <QueueTab
               approvazioni={approvazioni}
+              errore={approvazioniErrore}
               azioneBusy={Object.keys(azioneBusy).length > 0}
               onRefresh={() => void ricaricaApprovazioni()}
             />

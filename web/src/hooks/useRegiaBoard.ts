@@ -40,6 +40,7 @@ export function useRegiaBoard() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [approvazioni, setApprovazioni] = useState<RegiaApprovazioniResponse | null>(null);
+  const [approvazioniErrore, setApprovazioniErrore] = useState<string | null>(null);
   const [azioneBusy, setAzioneBusy] = useState<Record<string, string>>({});
   const [esiti, setEsiti] = useState<Record<string, EsitoAzione>>({});
   const [dragging, setDragging] = useState(false);
@@ -74,9 +75,23 @@ export function useRegiaBoard() {
     if (mounted.current && data) setProjects(data.progetti);
   }, []);
 
-  const loadApprovazioni = useCallback(async () => {
-    const data = await fetchRegiaApprovazioni();
-    if (mounted.current && data) setApprovazioni(data);
+  const loadApprovazioni = useCallback((): Promise<void> => {
+    return new Promise<void>((finish) => {
+      void (async () => {
+        try {
+          const data = await fetchRegiaApprovazioni();
+          if (!mounted.current) return;
+          if (data) {
+            setApprovazioni(data);
+            setApprovazioniErrore(null);
+          } else {
+            setApprovazioniErrore("The dispatch queue could not be loaded.");
+          }
+        } finally {
+          finish();
+        }
+      })();
+    });
   }, []);
 
   useEffect(() => {
@@ -257,6 +272,7 @@ export function useRegiaBoard() {
     annulla,
     ricarica: load,
     approvazioni,
+    approvazioniErrore,
     azioneBusy,
     esiti,
     inviaAzione,

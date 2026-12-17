@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { useRegiaScan } from "../hooks/useRegiaScan";
 import { tipoProblemaTitolo } from "../lib/regiaBoard";
 import { BUTTON_SECONDARY_SM, CARD } from "../lib/surfaces";
@@ -5,30 +7,43 @@ import { BUTTON_SECONDARY_SM, CARD } from "../lib/surfaces";
 /**
  * Configuration scan of the regia roots: path, key and problem type only.
  *
- * A missing configuration is not an error: the server answers with an empty
+ * Compact by default: one summary line, the findings table on request. A
+ * missing configuration is not an error: the server answers with an empty
  * list and a message explaining how to create one or pass a root.
  */
 export function RegiaScanPanel() {
   const { scan, loading, error, ricarica } = useRegiaScan();
+  const [open, setOpen] = useState(false);
   const segnalazioni = scan?.segnalazioni ?? [];
 
+  let riepilogo = scan?.messaggio ?? "No suspicious key found.";
+  if (segnalazioni.length > 0) {
+    riepilogo = `${segnalazioni.length} suspicious key${segnalazioni.length === 1 ? "" : "s"}`;
+  } else if (loading && !scan) {
+    riepilogo = "Scanning configuration…";
+  }
+  if (error) riepilogo = error;
+
   return (
-    <section className={`${CARD} mx-4 mt-3 py-3 md:mx-8`}>
+    <section className={`${CARD} py-2`}>
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto text-sm font-semibold text-text-primary">Configuration scan</h2>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="mr-auto cursor-pointer text-sm font-semibold text-text-primary"
+        >
+          Configuration scan
+        </button>
+        <span className={`text-meta ${error ? "text-status-error" : "text-text-dim"}`}>{riepilogo}</span>
         <button type="button" className={BUTTON_SECONDARY_SM} onClick={() => void ricarica()} disabled={loading}>
           Refresh
         </button>
       </div>
 
-      {loading && !scan && <p className="mt-2 text-meta text-text-dim">Scanning configuration…</p>}
-      {error && <p className="mt-2 text-meta text-status-error">{error}</p>}
+      {open && segnalazioni.length === 0 && <p className="mt-2 text-meta text-text-dim">{riepilogo}</p>}
 
-      {scan && segnalazioni.length === 0 && (
-        <p className="mt-2 text-meta text-text-dim">{scan.messaggio ?? "No suspicious key found."}</p>
-      )}
-
-      {segnalazioni.length > 0 && (
+      {open && segnalazioni.length > 0 && (
         <div className="mt-2 max-h-48 overflow-auto">
           <table className="w-full text-meta">
             <thead className="sticky top-0 bg-surface-850 text-left text-text-dim">
