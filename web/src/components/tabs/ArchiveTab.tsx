@@ -30,7 +30,10 @@ export function ArchiveTab({ arch, finestra, onFinestra }: Props) {
         <button
           type="button"
           onClick={() => onFinestra("tutto")}
-          className="cursor-pointer text-2xl font-bold text-text-primary hover:text-brand-500"
+          aria-pressed={finestra === "tutto"}
+          className={`cursor-pointer text-2xl font-bold hover:text-brand-500 ${
+            finestra === "tutto" ? "text-brand-500" : "text-text-primary"
+          }`}
           title="Show every archived change"
         >
           {arch.totale}
@@ -40,7 +43,12 @@ export function ArchiveTab({ arch, finestra, onFinestra }: Props) {
             key={finestraArch}
             type="button"
             onClick={() => onFinestra(finestraArch)}
-            className="cursor-pointer rounded-full border border-surface-700/60 px-2.5 py-0.5 text-meta text-text-secondary hover:border-brand-500 hover:text-text-primary"
+            aria-pressed={finestra === finestraArch}
+            className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-meta ${
+              finestra === finestraArch
+                ? "border-brand-500 text-text-primary"
+                : "border-surface-700/60 text-text-secondary hover:border-brand-500 hover:text-text-primary"
+            }`}
           >
             {finestraArch === "oggi" ? "today" : finestraArch === "settimana" ? "7 days" : "30 days"}{" "}
             {archivedCount(arch, finestraArch)}

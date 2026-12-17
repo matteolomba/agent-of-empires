@@ -191,6 +191,32 @@ test("queues an action and links the session it names", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Open session" })).toHaveAttribute("href", "/session/s1");
 });
 
+test("opens the archive window from a count and keeps it in the URL", async ({ page }) => {
+  await page.goto("/board?tab=archive");
+
+  await page.getByRole("button", { name: /7 days/ }).click();
+  await expect(page).toHaveURL(/arch=settimana/);
+  await expect(page.getByText(/Archived changes.*\(1\)/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /7 days/ })).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page).not.toHaveURL(/arch=/);
+});
+
+test("says when a section is empty or its source fails", async ({ page }) => {
+  await page.route("**/api/board*", (r) =>
+    r.fulfill({ json: { ...board, knowledge: { items: [], aggiornato_il: "2026-12-17" } } }),
+  );
+  await page.goto("/board?tab=knowledge");
+  await expect(page.getByText("No open knowledge items.")).toBeVisible();
+
+  await page.route("**/api/board*", (r) =>
+    r.fulfill({ json: { ...board, knowledge: { items: [], errore: "gateway giù" } } }),
+  );
+  await page.reload();
+  await expect(page.getByText("Knowledge source unavailable: gateway giù")).toBeVisible();
+});
+
 test("arrow keys move between tabs and follow the URL", async ({ page }) => {
   await page.goto("/board");
 
