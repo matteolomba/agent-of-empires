@@ -52,10 +52,7 @@ export function parseRegiaBoardParams(search: URLSearchParams): RegiaBoardParams
 }
 
 /** Write the board parameters back, dropping defaults and keeping the rest. */
-export function writeRegiaBoardParams(
-  search: URLSearchParams,
-  params: RegiaBoardParams,
-): URLSearchParams {
+export function writeRegiaBoardParams(search: URLSearchParams, params: RegiaBoardParams): URLSearchParams {
   const next = new URLSearchParams(search);
   if (params.tab === REGIA_TAB_PREDEFINITA) next.delete("tab");
   else next.set("tab", params.tab);

@@ -11,7 +11,6 @@ import {
 import {
   moveCard,
   type RegiaApprovazioniResponse,
-  type RegiaArchWindow,
   type RegiaBoardResponse,
   type RegiaColonna,
   type RegiaProject,
@@ -28,14 +27,10 @@ export function useRegiaBoard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [progetto, setProgetto] = useState("");
   const [approvazioni, setApprovazioni] = useState<RegiaApprovazioniResponse | null>(null);
   const [azioneBusy, setAzioneBusy] = useState(false);
   const [azioneErrore, setAzioneErrore] = useState<string | null>(null);
   const [azioneOk, setAzioneOk] = useState<string | null>(null);
-  // The archived detail is closed until a count is opened: the home only
-  // shows the strip, never the lists.
-  const [finestra, setFinestra] = useState<RegiaArchWindow | null>(null);
   const mounted = useRef(true);
 
   const load = useCallback((): Promise<void> => {
@@ -154,11 +149,6 @@ export function useRegiaBoard() {
     loading,
     error,
     busy,
-    progetto,
-    setProgetto,
-    finestra,
-    apriFinestra: setFinestra,
-    chiudiFinestra: () => setFinestra(null),
     sposta,
     reimposta,
     annulla,

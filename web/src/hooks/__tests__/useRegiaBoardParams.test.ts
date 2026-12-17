@@ -73,10 +73,9 @@ describe("useRegiaBoardParams", () => {
       createElement(MemoryRouter, { initialEntries: [initialEntry] }, children);
 
   const render = (initialEntry: string) =>
-    renderHook(
-      () => ({ controls: useRegiaBoardParams(), location: useLocation() }),
-      { wrapper: wrapper(initialEntry) },
-    );
+    renderHook(() => ({ controls: useRegiaBoardParams(), location: useLocation() }), {
+      wrapper: wrapper(initialEntry),
+    });
 
   it("starts from the URL", () => {
     const { result } = render("/board?tab=archive&progetto=alpha&arch=oggi");

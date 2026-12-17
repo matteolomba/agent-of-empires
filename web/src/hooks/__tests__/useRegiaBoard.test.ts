@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+
+// Characterization tests for useRegiaBoard, written before the tab split:
+// they pin the data loading and the action round-trips the split must keep.
+
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { useRegiaBoard } from "../useRegiaBoard";
+import type { RegiaApprovazioniResponse, RegiaBoardResponse, RegiaCard, RegiaVoceCoda } from "../../lib/regiaBoard";
+
+const card: RegiaCard = {
+  change: "uno",
+  progetto: "alpha",
+  stato: "in corso",
+  fetta: "1.1",
+  sessioni: [],
+  stato_sessioni: [],
+  bloccata: false,
+  mappa: "non avviato",
+};
+
+const board: RegiaBoardResponse = {
+  colonne: { pianificato: [card], "in corso": [], bloccato: [], fatto: [] },
+  fonti: {},
+  completo: true,
+  sessioni_senza_piano: 0,
+  totali: 1,
+  fonti_silenziose: [],
+  registro: { schema: 1, voci: [] },
+  archiviate: { voci: [], totale: 0, oggi: 0, settimana: 0, mese: 0, serie: [] },
+  stato: { spostamenti: {}, storia: [] },
+  knowledge: { items: [], aggiornato_il: "2026-12-17" },
+};
+
+const voce: RegiaVoceCoda = {
+  id: "s1|uno",
+  sessione: "s1",
+  progetto: "alpha",
+  change: "uno",
+  fetta: "1.1",
+  titolo: "Uno",
+  testo: "prompt",
+  stato: "approvata",
+  approvata_il: "2026-12-17",
+  tentativi: 0,
+  ultimo_esito: "",
+};
+
+const approvazioni: RegiaApprovazioniResponse = {
+  proposte: [],
+  voci: [voce],
+  storia: [],
+  snapshot: {},
+  rifiutate: [],
+};
+
+const json = (body: unknown) => new Response(JSON.stringify(body));
+
+/** Route the requests the hook makes; `overrides` replace a URL's answer. */
+function stubFetch(overrides: Record<string, () => Response> = {}) {
+  const fetchMock = vi.fn(async (url: string) => {
+    const override = overrides[url];
+    if (override) return override();
+    if (url === "/api/board") return json(board);
+    if (url === "/api/progetti") return json({ progetti: [{ nome: "alpha", path: "/p", piani: 1, per_stato: {} }] });
+    if (url === "/api/regia/approvazioni") return json(approvazioni);
+    return new Response("", { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+const posted = (calls: readonly unknown[][], path: string) =>
+  calls
+    .filter(([url, init]) => url === path && (init as RequestInit | undefined)?.method === "POST")
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string));
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("useRegiaBoard", () => {
+  it("loads the board, the projects and the queue on mount", async () => {
+    stubFetch();
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.board?.colonne.pianificato).toHaveLength(1);
+    expect(result.current.projects.map((project) => project.nome)).toEqual(["alpha"]);
+    expect(result.current.approvazioni?.voci).toHaveLength(1);
+    expect(result.current.error).toBeNull();
+  });
+
+  it("keeps the board error visible when the board request fails", async () => {
+    stubFetch({ "/api/board": () => new Response("", { status: 500 }) });
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.board).toBeNull();
+    expect(result.current.error).toBe("The board could not be loaded.");
+  });
+
+  it("moves a card, then reloads the board from the server", async () => {
+    const fetchMock = stubFetch({
+      "/api/regia/board/move": () =>
+        json({ esito: "spostato", change: "uno", colonna: "fatto", stato: { spostamenti: {}, storia: [] } }),
+    });
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    const boardCalls = fetchMock.mock.calls.filter(([url]) => url === "/api/board").length;
+    await act(async () => {
+      await result.current.sposta({ progetto: "alpha", change: "uno" }, "fatto");
+    });
+
+    expect(posted(fetchMock.mock.calls, "/api/regia/board/move")).toEqual([
+      { change: "uno", colonna: "fatto", progetto: "alpha" },
+    ]);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/board").length).toBe(boardCalls + 1);
+    expect(result.current.busy).toBe(false);
+  });
+
+  it("reverts the card and reports the error when the move fails", async () => {
+    stubFetch({ "/api/regia/board/move": () => new Response("", { status: 500 }) });
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.sposta({ progetto: "alpha", change: "uno" }, "fatto");
+    });
+
+    expect(result.current.board?.colonne.pianificato.map((row) => row.change)).toEqual(["uno"]);
+    expect(result.current.error).toBe("The card could not be moved.");
+  });
+
+  it("queues an action with its model and reloads the queue", async () => {
+    const fetchMock = stubFetch({ "/api/regia/azioni": () => json(voce) });
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.inviaAzione("uno", "implementa", "m1");
+    });
+
+    expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([
+      { azione: "implementa", change: "uno", modello: "m1" },
+    ]);
+    expect(result.current.azioneOk).toBe("implementa accodata per uno");
+    expect(result.current.azioneBusy).toBe(false);
+  });
+
+  it("marks a knowledge item as such when queueing its action", async () => {
+    const fetchMock = stubFetch({ "/api/regia/azioni": () => json(voce) });
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.inviaAzione("item-1", "bug", "", "item");
+    });
+
+    expect(posted(fetchMock.mock.calls, "/api/regia/azioni")).toEqual([
+      { azione: "bug", change: "item-1", kind: "item" },
+    ]);
+  });
+
+  it("undoes the last move through the server", async () => {
+    const fetchMock = stubFetch({
+      "/api/regia/board/undo": () => json({ esito: "annullato", stato: { spostamenti: {}, storia: [] } }),
+    });
+    const { result } = renderHook(() => useRegiaBoard());
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.annulla();
+    });
+
+    expect(posted(fetchMock.mock.calls, "/api/regia/board/undo")).toEqual([{}]);
+    expect(result.current.busy).toBe(false);
+  });
+});
