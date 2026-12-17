@@ -21,7 +21,18 @@ const board = {
     ],
     "in corso": [],
     bloccato: [],
-    fatto: [],
+    fatto: [
+      {
+        change: "due",
+        progetto: "alpha",
+        stato: "in corso",
+        fetta: "1.1",
+        sessioni: [],
+        stato_sessioni: [],
+        bloccata: false,
+        mappa: "non avviato",
+      },
+    ],
   },
   fonti: {},
   completo: true,
@@ -183,7 +194,7 @@ test("queues an action and links the session it names", async ({ page }) => {
   );
   await page.goto("/board");
 
-  await page.getByRole("button", { name: "Miglioramenti" }).click();
+  await page.getByRole("button", { name: "Miglioramenti" }).first().click();
 
   await expect(page.getByRole("status").filter({ hasText: "accodata" })).toContainText(
     "miglioramenti accodata per uno",
@@ -215,6 +226,77 @@ test("says when a section is empty or its source fails", async ({ page }) => {
   );
   await page.reload();
   await expect(page.getByText("Knowledge source unavailable: gateway giù")).toBeVisible();
+});
+
+test("links only the queue entries with a real session", async ({ page }) => {
+  const voce = {
+    progetto: "alpha",
+    fetta: "1.1",
+    titolo: "Uno",
+    testo: "prompt",
+    stato: "approvata",
+    approvata_il: "2026-12-17",
+    tentativi: 0,
+    ultimo_esito: "",
+  };
+  await page.route("**/api/regia/approvazioni", (r) =>
+    r.fulfill({
+      json: {
+        proposte: [],
+        voci: [
+          { ...voce, id: "s1|uno", sessione: "s1", change: "uno" },
+          { ...voce, id: "web|due", sessione: "web", change: "due" },
+        ],
+        storia: [],
+        snapshot: {},
+        rifiutate: [],
+      },
+    }),
+  );
+  await page.goto("/board?tab=queue");
+
+  const link = page.getByRole("link", { name: "Open session" });
+  await expect(link).toHaveCount(1);
+  await expect(link).toHaveAttribute("href", "/session/s1");
+});
+
+test("shows the empty queue and the error of a failed refresh", async ({ page }) => {
+  await page.goto("/board?tab=queue");
+  await expect(page.getByText("No approved action waiting.")).toBeVisible();
+
+  await page.route("**/api/regia/approvazioni", (r) => r.fulfill({ status: 500, body: "" }));
+  await page.getByRole("button", { name: "Refresh queue" }).click();
+
+  await expect(page.getByText("The dispatch queue could not be loaded.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+});
+
+test("keeps the configuration scan compact until it is opened", async ({ page }) => {
+  await page.route("**/api/regia/scan*", (r) =>
+    r.fulfill({
+      json: {
+        segnalazioni: [{ percorso: "/p/.env", chiave: "API_KEY", tipo_problema: "segreto_sospetto" }],
+      },
+    }),
+  );
+  await page.goto("/board");
+
+  await expect(page.getByText("1 suspicious key")).toBeVisible();
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await page.getByRole("button", { name: "Configuration scan" }).click();
+  await expect(page.getByRole("table")).toBeVisible();
+});
+
+test("shows one status at a time on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/board");
+
+  await expect(page.getByText("uno", { exact: true })).toBeVisible();
+  await expect(page.getByText("due", { exact: true })).toBeHidden();
+
+  await page.getByRole("button", { name: /^Fatto/ }).click();
+  await expect(page.getByText("due", { exact: true })).toBeVisible();
+  await expect(page.getByText("uno", { exact: true })).toBeHidden();
 });
 
 test("arrow keys move between tabs and follow the URL", async ({ page }) => {

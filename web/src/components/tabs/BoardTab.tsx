@@ -83,6 +83,9 @@ export function BoardTab({
 }: Props) {
   const [preview, setPreview] = useState<{ progetto: string; change: string } | null>(null);
   const [annuncio, setAnnuncio] = useState<string | null>(null);
+  // On a phone the four columns would stack into one long page: one status
+  // shows at a time, chosen here. On md+ every column is visible again.
+  const [statoAttivo, setStatoAttivo] = useState<RegiaColonna>("pianificato");
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -117,11 +120,28 @@ export function BoardTab({
         onDragCancel={onDragEnd}
         onDragEnd={handleDragEnd}
       >
+        <div role="group" aria-label="Filter the board by status" className="flex gap-1 overflow-x-auto md:hidden">
+          {REGIA_COLONNE.map((colonna) => (
+            <button
+              key={colonna}
+              type="button"
+              aria-pressed={statoAttivo === colonna}
+              onClick={() => setStatoAttivo(colonna)}
+              className={`cursor-pointer whitespace-nowrap rounded-full border px-2.5 py-0.5 text-meta ${
+                statoAttivo === colonna
+                  ? "border-brand-500 text-text-primary"
+                  : "border-surface-700/60 text-text-secondary"
+              }`}
+            >
+              {REGIA_COLONNE_TITOLI[colonna]} {filtraCards(board.colonne[colonna], progetto).length}
+            </button>
+          ))}
+        </div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
           {REGIA_COLONNE.map((colonna) => {
             const rows = filtraCards(board.colonne[colonna], progetto);
             return (
-              <KanbanColonna key={colonna} colonna={colonna} righe={rows.length}>
+              <KanbanColonna key={colonna} colonna={colonna} righe={rows.length} nascosta={statoAttivo !== colonna}>
                 <SortableContext items={rows.map(cardKey)} strategy={verticalListSortingStrategy}>
                   {rows.map((card) => (
                     <SortableCard
@@ -150,15 +170,17 @@ export function BoardTab({
 interface ColonnaProps {
   colonna: RegiaColonna;
   righe: number;
+  /** Hidden on a phone, always shown from md up. */
+  nascosta: boolean;
   children: ReactNode;
 }
 
-function KanbanColonna({ colonna, righe, children }: ColonnaProps) {
+function KanbanColonna({ colonna, righe, nascosta, children }: ColonnaProps) {
   const { setNodeRef, isOver } = useDroppable({ id: colonna });
   return (
     <section
       ref={setNodeRef}
-      className={`flex min-h-[8rem] flex-col gap-2 rounded-xl border bg-surface-850 p-2 transition-colors ${
+      className={`${nascosta ? "hidden md:flex" : "flex"} min-h-[8rem] flex-col gap-2 rounded-xl border bg-surface-850 p-2 transition-colors ${
         isOver ? "border-brand-500" : "border-surface-700/50"
       }`}
     >
