@@ -1,4 +1,4 @@
-import type { DragEvent } from "react";
+import type { ReactNode } from "react";
 
 import type { EsitoAzione } from "../hooks/useRegiaBoard";
 import type { RegiaCard } from "../lib/regiaBoard";
@@ -9,8 +9,8 @@ interface Props {
   dragging: boolean;
   locked: boolean;
   busy: boolean;
-  onDragStart: (event: DragEvent<HTMLElement>) => void;
-  onDragEnd: () => void;
+  /** The dnd-kit activator, when the card is sortable. */
+  dragHandle?: ReactNode;
   onReset: () => void;
   onAzione: (azione: string, modello: string) => void;
   onOpen?: () => void;
@@ -28,8 +28,7 @@ export function BoardCard({
   dragging,
   locked,
   busy,
-  onDragStart,
-  onDragEnd,
+  dragHandle,
   onReset,
   onAzione,
   onOpen,
@@ -46,14 +45,7 @@ export function BoardCard({
     : null;
 
   return (
-    <article
-      draggable={!locked}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      className={`rounded-lg border border-surface-700/50 bg-surface-900 p-2.5 ${
-        locked ? "" : "cursor-grab active:cursor-grabbing"
-      } ${dragging ? "opacity-50" : ""}`}
-    >
+    <article className={`rounded-lg border border-surface-700/50 bg-surface-900 p-2.5 ${dragging ? "opacity-50" : ""}`}>
       <div className="flex items-baseline gap-1.5">
         {href ? (
           <a
@@ -75,6 +67,7 @@ export function BoardCard({
         {card.spostata && (
           <span className="rounded bg-brand-600/20 px-1 text-[10px] font-semibold text-brand-400">moved</span>
         )}
+        {dragHandle}
       </div>
       <p className="truncate text-meta text-text-dim">{card.progetto}</p>
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">

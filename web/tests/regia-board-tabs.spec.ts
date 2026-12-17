@@ -105,6 +105,60 @@ test("opens the change link with Enter", async ({ page }) => {
   await expect(page).toHaveURL(/\/board/);
 });
 
+test("moves a card with the keyboard and undoes it", async ({ page }) => {
+  // The move gives the server a history to undo, so the reloaded board
+  // enables the Undo button the test then clicks.
+  let storia: unknown[] = [];
+  await page.route("**/api/board*", (r) => r.fulfill({ json: { ...board, stato: { spostamenti: {}, storia } } }));
+  await page.route("**/api/regia/board/move", (r) => {
+    storia = [{ chiave: "alpha\u0000uno", colonna: "pianificato" }];
+    return r.fulfill({
+      json: {
+        esito: "spostato",
+        change: "uno",
+        colonna: "in corso",
+        stato: { spostamenti: {}, storia },
+      },
+    });
+  });
+  await page.route("**/api/regia/board/undo", (r) =>
+    r.fulfill({ json: { esito: "annullato", stato: { spostamenti: {}, storia: [] } } }),
+  );
+  await page.goto("/board");
+
+  const request = page.waitForRequest((req) => req.url().includes("/api/regia/board/move"));
+  const handle = page.getByRole("button", { name: "Move uno" });
+  await handle.focus();
+  await page.keyboard.press("Space");
+
+  // The live region is written as the sensor moves, so it is the immediate
+  // signal of the target: keep moving right until it names a column.
+  const live = () => page.locator("[aria-live]").allTextContents();
+  await expect
+    .poll(
+      async () => {
+        await page.keyboard.press("ArrowRight");
+        return (await live()).join(" ");
+      },
+      { timeout: 10000 },
+    )
+    .toMatch(/Over (in corso|bloccato|fatto)\./);
+  const testo = (await live()).join(" ");
+  const colonna = ["in corso", "bloccato", "fatto"].find((nome) => testo.includes(`Over ${nome}.`))!;
+
+  await page.keyboard.press("Space");
+
+  expect((await request).postDataJSON()).toEqual({
+    change: "uno",
+    colonna,
+    progetto: "alpha",
+  });
+
+  const undo = page.waitForRequest((req) => req.url().includes("/api/regia/board/undo"));
+  await page.getByRole("button", { name: "Undo" }).click();
+  await undo;
+});
+
 test("queues an action and links the session it names", async ({ page }) => {
   await page.route("**/api/regia/azioni", (r) =>
     r.fulfill({

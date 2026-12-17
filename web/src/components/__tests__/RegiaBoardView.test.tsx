@@ -125,29 +125,6 @@ describe("RegiaBoardView (board tab)", () => {
     );
   });
 
-  it("carries the dragged card identity in the drag payload and moves it on drop", async () => {
-    const fetchMock = stubFetch();
-    renderView();
-
-    const title = await screen.findByText("uno");
-    const article = title.closest("article")!;
-    const setData = vi.fn();
-    fireEvent.dragStart(article, { dataTransfer: { setData, effectAllowed: "" } });
-    expect(setData).toHaveBeenCalledWith(
-      "application/x-regia-card",
-      JSON.stringify({ progetto: "alpha", change: "uno" }),
-    );
-
-    const column = screen.getByRole("heading", { name: /Fatto/ }).closest("section")!;
-    fireEvent.drop(column, { dataTransfer: { getData: () => setData.mock.calls[0]![1] as string } });
-
-    await waitFor(() =>
-      expect(posted(fetchMock.mock.calls, "/api/regia/board/move")).toEqual([
-        { change: "uno", colonna: "fatto", progetto: "alpha" },
-      ]),
-    );
-  });
-
   it("enables undo only when the server has a move history", async () => {
     stubFetch();
     renderView();

@@ -253,6 +253,20 @@ export function archivedCount(archiviate: RegiaArchived, finestra: RegiaArchWind
   }
 }
 
+/** The column a draggable or droppable id belongs to. */
+export function colonnaDi(board: RegiaBoardResponse, id: string): RegiaColonna | null {
+  const diretta = REGIA_COLONNE.find((colonna) => colonna === id);
+  if (diretta) return diretta;
+  return REGIA_COLONNE.find((colonna) => board.colonne[colonna].some((card) => cardKey(card) === id)) ?? null;
+}
+
+/** The column a drop moves the card to, or null when it changes nothing. */
+export function colonnaDrop(board: RegiaBoardResponse, activeId: string, overId: string): RegiaColonna | null {
+  const destinazione = colonnaDi(board, overId);
+  if (destinazione === null || destinazione === colonnaDi(board, activeId)) return null;
+  return destinazione;
+}
+
 /** Tallest sparkline bar, never zero so a height can be a percentage. */
 export function serieMax(serie: RegiaSerieGiorno[]): number {
   return Math.max(1, ...serie.map((giorno) => giorno.n));

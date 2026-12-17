@@ -1,4 +1,24 @@
-import { useState, type DragEvent } from "react";
+import { useState, type ReactNode } from "react";
+import {
+  closestCenter,
+  DndContext,
+  MeasuringStrategy,
+  KeyboardSensor,
+  PointerSensor,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { GripVertical } from "lucide-react";
 
 import { ChangePreview } from "../ChangePreview";
 import { BoardCard } from "../RegiaCard";
@@ -6,31 +26,14 @@ import { RegiaScanPanel } from "../RegiaScanPanel";
 import type { EsitoAzione } from "../../hooks/useRegiaBoard";
 import {
   cardKey,
+  colonnaDrop,
   filtraCards,
   REGIA_COLONNE,
   REGIA_COLONNE_TITOLI,
   type RegiaBoardResponse,
+  type RegiaCard,
   type RegiaColonna,
 } from "../../lib/regiaBoard";
-
-/** Drag payload type, so a drop from another surface is ignored. */
-const DRAG_TYPE = "application/x-regia-card";
-
-/** The dragged card's identity, or null for foreign data. */
-function readDragged(data: DataTransfer): { progetto: string; change: string } | null {
-  const raw = data.getData(DRAG_TYPE);
-  if (!raw) return null;
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (typeof value === "object" && value !== null) {
-      const { progetto, change } = value as { progetto?: unknown; change?: unknown };
-      if (typeof progetto === "string" && typeof change === "string") return { progetto, change };
-    }
-  } catch {
-    // Not our payload; ignore it.
-  }
-  return null;
-}
 
 interface Props {
   board: RegiaBoardResponse;
@@ -45,7 +48,21 @@ interface Props {
   onAzione: (card: { progetto: string; change: string }, azione: string, modello: string) => void;
 }
 
-/** The kanban tab: the columns with their cards and the compact scan panel. */
+/** One card's identity, as dnd-kit data carries it. */
+function isCardTarget(value: unknown): value is { progetto: string; change: string } {
+  if (typeof value !== "object" || value === null) return false;
+  const { progetto, change } = value as { progetto?: unknown; change?: unknown };
+  return typeof progetto === "string" && typeof change === "string";
+}
+
+const ANNOUNCEMENTS: Announcements = {
+  onDragStart: ({ active }) => `Picked up ${active.id}.`,
+  onDragOver: ({ over }) => (over ? `Over ${over.id}.` : "Over no target."),
+  onDragEnd: ({ over }) => (over ? `Dropped on ${over.id}.` : "Dropped."),
+  onDragCancel: () => "Move cancelled.",
+};
+
+/** The kanban tab: sortable cards over droppable columns, pointer and keyboard. */
 export function BoardTab({
   board,
   progetto,
@@ -58,17 +75,21 @@ export function BoardTab({
   onReimposta,
   onAzione,
 }: Props) {
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<RegiaColonna | null>(null);
   const [preview, setPreview] = useState<{ progetto: string; change: string } | null>(null);
+  const [annuncio, setAnnuncio] = useState<string | null>(null);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
-  const onDrop = (event: DragEvent<HTMLElement>, colonna: RegiaColonna) => {
-    event.preventDefault();
-    setDropTarget(null);
-    setDragging(null);
-    if (locked) return;
-    const payload = readDragged(event.dataTransfer);
-    if (payload) void onSposta(payload, colonna);
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || locked) return;
+    const dati: unknown = active.data.current?.card;
+    if (!isCardTarget(dati)) return;
+    const destinazione = colonnaDrop(board, String(active.id), String(over.id));
+    if (destinazione === null) return;
+    setAnnuncio(`${dati.change} moved to ${destinazione}`);
+    onSposta(dati, destinazione);
   };
 
   return (
@@ -77,62 +98,126 @@ export function BoardTab({
       {preview && (
         <ChangePreview progetto={preview.progetto} change={preview.change} onClose={() => setPreview(null)} />
       )}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-        {REGIA_COLONNE.map((colonna) => {
-          const rows = filtraCards(board.colonne[colonna], progetto);
-          return (
-            <section
-              key={colonna}
-              onDragOver={(event) => {
-                if (!locked) {
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = "move";
-                }
-              }}
-              onDragEnter={() => {
-                if (!locked) setDropTarget(colonna);
-              }}
-              onDrop={(event) => onDrop(event, colonna)}
-              className={`flex min-h-[8rem] flex-col gap-2 rounded-xl border bg-surface-850 p-2 transition-colors ${
-                dropTarget === colonna ? "border-brand-500" : "border-surface-700/50"
-              }`}
-            >
-              <h3 className="flex items-center justify-between px-1 text-meta font-semibold uppercase tracking-[0.06em] text-text-dim">
-                {REGIA_COLONNE_TITOLI[colonna]}
-                <span className="text-text-secondary">{rows.length}</span>
-              </h3>
-              {rows.length === 0 && <p className="px-1 text-meta text-text-dim">No changes.</p>}
-              {rows.map((card) => (
-                <BoardCard
-                  key={cardKey(card)}
-                  card={card}
-                  dragging={dragging === cardKey(card)}
-                  locked={locked}
-                  busy={busy}
-                  onDragStart={(event) => {
-                    event.dataTransfer.setData(
-                      DRAG_TYPE,
-                      JSON.stringify({ progetto: card.progetto, change: card.change }),
-                    );
-                    event.dataTransfer.effectAllowed = "move";
-                    setDragging(cardKey(card));
-                  }}
-                  onDragEnd={() => {
-                    setDragging(null);
-                    setDropTarget(null);
-                  }}
-                  onReset={() => void onReimposta(card)}
-                  onAzione={(azione, modello) => onAzione(card, azione, modello)}
-                  onOpen={() => setPreview({ progetto: card.progetto, change: card.change })}
-                  azioneInCorso={azioneBusy[cardKey(card)]}
-                  esito={esiti[cardKey(card)]}
-                  modelli={modelli}
-                />
-              ))}
-            </section>
-          );
-        })}
-      </div>
+      <p role="status" className="text-meta text-text-secondary">
+        {annuncio}
+      </p>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
+        accessibility={{ announcements: ANNOUNCEMENTS }}
+        onDragEnd={onDragEnd}
+      >
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {REGIA_COLONNE.map((colonna) => {
+            const rows = filtraCards(board.colonne[colonna], progetto);
+            return (
+              <KanbanColonna key={colonna} colonna={colonna} righe={rows.length}>
+                <SortableContext items={rows.map(cardKey)} strategy={verticalListSortingStrategy}>
+                  {rows.map((card) => (
+                    <SortableCard
+                      key={cardKey(card)}
+                      card={card}
+                      locked={locked}
+                      busy={busy}
+                      azioneInCorso={azioneBusy[cardKey(card)]}
+                      esito={esiti[cardKey(card)]}
+                      modelli={modelli}
+                      onReset={() => void onReimposta(card)}
+                      onAzione={(azione, modello) => onAzione(card, azione, modello)}
+                      onOpen={() => setPreview({ progetto: card.progetto, change: card.change })}
+                    />
+                  ))}
+                </SortableContext>
+              </KanbanColonna>
+            );
+          })}
+        </div>
+      </DndContext>
+    </div>
+  );
+}
+
+interface ColonnaProps {
+  colonna: RegiaColonna;
+  righe: number;
+  children: ReactNode;
+}
+
+function KanbanColonna({ colonna, righe, children }: ColonnaProps) {
+  const { setNodeRef, isOver } = useDroppable({ id: colonna });
+  return (
+    <section
+      ref={setNodeRef}
+      className={`flex min-h-[8rem] flex-col gap-2 rounded-xl border bg-surface-850 p-2 transition-colors ${
+        isOver ? "border-brand-500" : "border-surface-700/50"
+      }`}
+    >
+      <h3 className="flex items-center justify-between px-1 text-meta font-semibold uppercase tracking-[0.06em] text-text-dim">
+        {REGIA_COLONNE_TITOLI[colonna]}
+        <span className="text-text-secondary">{righe}</span>
+      </h3>
+      {righe === 0 && <p className="px-1 text-meta text-text-dim">No changes.</p>}
+      {children}
+    </section>
+  );
+}
+
+interface SortableCardProps {
+  card: RegiaCard;
+  locked: boolean;
+  busy: boolean;
+  azioneInCorso?: string;
+  esito?: EsitoAzione;
+  modelli: string[];
+  onReset: () => void;
+  onAzione: (azione: string, modello: string) => void;
+  onOpen: () => void;
+}
+
+function SortableCard({
+  card,
+  locked,
+  busy,
+  azioneInCorso,
+  esito,
+  modelli,
+  onReset,
+  onAzione,
+  onOpen,
+}: SortableCardProps) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: cardKey(card),
+    data: { card: { progetto: card.progetto, change: card.change } },
+    disabled: locked,
+  });
+
+  return (
+    <div ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }}>
+      <BoardCard
+        card={card}
+        dragging={isDragging}
+        locked={locked}
+        busy={busy}
+        azioneInCorso={azioneInCorso}
+        esito={esito}
+        modelli={modelli}
+        onReset={onReset}
+        onAzione={onAzione}
+        onOpen={onOpen}
+        dragHandle={
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            aria-label={`Move ${card.change}`}
+            disabled={locked}
+            className="cursor-grab touch-none text-text-dim hover:text-text-secondary active:cursor-grabbing"
+          >
+            <GripVertical className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        }
+      />
     </div>
   );
 }
