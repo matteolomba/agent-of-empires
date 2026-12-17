@@ -355,6 +355,7 @@ fn costruisci_voce(
         approvata_il: approvals::now_utc_iso8601(),
         tentativi: 0,
         ultimo_esito: String::new(),
+        ..Default::default()
     })
 }
 
@@ -396,6 +397,7 @@ fn costruisci_voce_item(
         approvata_il: approvals::now_utc_iso8601(),
         tentativi: 0,
         ultimo_esito: String::new(),
+        ..Default::default()
     })
 }
 
@@ -829,6 +831,7 @@ mod tests {
             approvata_il: "2026-12-12T10:00:00+00:00".to_string(),
             tentativi: 0,
             ultimo_esito: String::new(),
+            ..Default::default()
         }
     }
 

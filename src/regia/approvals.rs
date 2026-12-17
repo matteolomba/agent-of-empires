@@ -28,6 +28,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::regia::supervisor::Istante;
+
 /// Maximum number of events kept in the history, matching v1 `STORIA_MAX`.
 pub const STORIA_MAX: usize = 200;
 
@@ -45,6 +47,21 @@ pub const STATO_INVIATA: &str = "inviata";
 pub const STATO_SCADUTA: &str = "scaduta";
 /// Queue entry whose dispatch failed.
 pub const STATO_ERRORE: &str = "errore";
+/// Queue entry whose dispatched session finished (terminal success).
+pub const STATO_COMPLETATA: &str = "completata";
+/// Waiting state: coordination refused the admission (conflicts listed).
+pub const STATO_COORDINATION_CONFLICT: &str = "coordination_conflict";
+/// Waiting state: no fleet host was eligible.
+pub const STATO_NO_HOST: &str = "no_host";
+
+/// Default minutes a waiting entry may wait before turning `scaduta` (`CODA_ATTESA_MINUTI`).
+pub const CODA_ATTESA_MINUTI: i64 = 30;
+/// Retry backoff base of a waiting entry, in seconds.
+const RETRY_BASE_SECONDI: i64 = 30;
+/// Retry backoff cap of a waiting entry, in seconds.
+const RETRY_TETTO_SECONDI: i64 = 300;
+/// Max retry exponent: the shift stays small and the cap does the rest.
+const RETRY_ESPONENTE_MAX: u32 = 4;
 
 /// Seconds in one day.
 const SECONDI_GIORNO: i64 = 86_400;
@@ -142,7 +159,7 @@ pub struct Proposta {
 ///
 /// It carries the prompt text because the dispatcher needs it, but that text
 /// is never copied into [`EventoStoria`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoceCoda {
     /// Stable key `sessione|change|fetta`.
     pub id: String,
@@ -186,6 +203,21 @@ pub struct VoceCoda {
     /// Outcome of the last dispatch attempt.
     #[serde(default)]
     pub ultimo_esito: String,
+    /// Waiting-state deadline (ISO 8601 UTC): fixed on entry, never extended by retries.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub attesa_scadenza: String,
+    /// Earliest retry of a waiting entry (ISO 8601 UTC).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prossimo_retry_at: String,
+    /// Retries spent while waiting.
+    #[serde(default)]
+    pub tentativi_retry: u32,
+    /// Conflicting session ids recorded by a `coordination_conflict`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflitti: Vec<String>,
+    /// Fleet lease of a remote dispatch; empty for a local one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lease_id: String,
 }
 
 /// One operational history event.
@@ -429,6 +461,7 @@ impl ApprovalQueue {
             approvata_il: quando.clone(),
             tentativi: 0,
             ultimo_esito: String::new(),
+            ..Default::default()
         };
         self.push_evento(EventoStoria {
             quando,
@@ -472,11 +505,140 @@ impl ApprovalQueue {
     }
 
     /// Entries approved or sent and still waiting for their dispatch.
+    ///
+    /// Waiting entries (`coordination_conflict`, `no_host`) are not in flight and
+    /// do not count, so the cap frees itself as soon as a session finishes.
     pub fn pendenti(&self) -> usize {
         self.voci
             .iter()
             .filter(|voce| voce.stato == STATO_APPROVATA || voce.stato == STATO_INVIATA)
             .count()
+    }
+
+    /// Whether `stato` is a terminal outcome no transition leaves again.
+    pub fn terminale(stato: &str) -> bool {
+        matches!(stato, STATO_COMPLETATA | STATO_SCADUTA | STATO_ERRORE)
+    }
+
+    /// Whether `stato` is one of the waiting states (not in flight, not terminal).
+    pub fn in_attesa(stato: &str) -> bool {
+        matches!(stato, STATO_COORDINATION_CONFLICT | STATO_NO_HOST)
+    }
+
+    /// Closes one in-flight (or waiting) entry exactly once.
+    ///
+    /// Terminal entries never move again, so a late lease outcome cannot create a
+    /// second transition. The history event carries metadata only. Returns whether
+    /// the entry changed.
+    pub fn chiudi_voce(&mut self, id: &str, stato: &str, esito: &str, quando: Istante) -> bool {
+        let Some(indice) = self.voci.iter().position(|voce| voce.id == id) else {
+            return false;
+        };
+        let voce = &self.voci[indice];
+        if Self::terminale(&voce.stato) {
+            return false;
+        }
+        if voce.stato != STATO_APPROVATA
+            && voce.stato != STATO_INVIATA
+            && !Self::in_attesa(&voce.stato)
+        {
+            return false;
+        }
+        let mut chiusa = voce.clone();
+        chiusa.stato = stato.to_string();
+        chiusa.ultimo_esito = esito.to_string();
+        let evento = EventoStoria {
+            quando: quando.to_iso(),
+            evento: "chiusura".to_string(),
+            sessione: chiusa.sessione.clone(),
+            progetto: chiusa.progetto.clone(),
+            change: chiusa.change.clone(),
+            fetta: chiusa.fetta.clone(),
+            esito: esito.to_string(),
+        };
+        self.voci[indice] = chiusa;
+        self.push_evento(evento);
+        true
+    }
+
+    /// Moves one entry into a waiting state with its fixed deadline.
+    ///
+    /// `attesa_scadenza` is set here from `ora` (entry time) and never extended by
+    /// retries; the first retry time is the backoff of attempt zero on the entry's
+    /// request key. The prompt text never changes.
+    pub fn metti_in_attesa(
+        &mut self,
+        id: &str,
+        stato: &str,
+        motivo: &str,
+        conflitti: &[String],
+        ora: Istante,
+        attesa_minuti: i64,
+    ) -> bool {
+        if !Self::in_attesa(stato) {
+            return false;
+        }
+        let Some(indice) = self.voci.iter().position(|voce| voce.id == id) else {
+            return false;
+        };
+        let voce = &mut self.voci[indice];
+        if Self::terminale(&voce.stato) || Self::in_attesa(&voce.stato) {
+            return false;
+        }
+        voce.stato = stato.to_string();
+        voce.ultimo_esito = motivo.to_string();
+        voce.attesa_scadenza =
+            Istante::from_epoch_seconds(ora.epoch_seconds() + attesa_minuti * SECONDI_MINUTO)
+                .to_iso();
+        voce.prossimo_retry_at =
+            Istante::from_epoch_seconds(ora.epoch_seconds() + backoff_secondi(0, &voce.id))
+                .to_iso();
+        voce.tentativi_retry = 0;
+        voce.conflitti = conflitti.to_vec();
+        true
+    }
+
+    /// Retries due waiting entries while the cap has room; returns the retried ids.
+    ///
+    /// A waiting entry past its `attesa_scadenza` turns `scaduta` once instead. A
+    /// retried entry goes back to `approvata` so the dispatcher picks it up, counts
+    /// one more retry and schedules the next attempt from the same request key.
+    pub fn riprova_attese(&mut self, ora: Istante, cap_libero: bool) -> Vec<String> {
+        let mut riprovate = Vec::new();
+        let dovute: Vec<(String, String)> = self
+            .voci
+            .iter()
+            .filter(|voce| Self::in_attesa(&voce.stato))
+            .map(|voce| (voce.id.clone(), voce.attesa_scadenza.clone()))
+            .collect();
+        for (id, attesa_scadenza) in dovute {
+            let scaduta =
+                Istante::from_iso(&attesa_scadenza).is_some_and(|scadenza| ora > scadenza);
+            if scaduta {
+                self.chiudi_voce(&id, STATO_SCADUTA, "attesa_scaduta", ora);
+                continue;
+            }
+            if !cap_libero {
+                continue;
+            }
+            let Some(indice) = self.voci.iter().position(|voce| voce.id == id) else {
+                continue;
+            };
+            let voce = &mut self.voci[indice];
+            let dovuta =
+                Istante::from_iso(&voce.prossimo_retry_at).map_or(true, |prossimo| ora >= prossimo);
+            if !dovuta {
+                continue;
+            }
+            voce.tentativi_retry = voce.tentativi_retry.saturating_add(1);
+            voce.stato = STATO_APPROVATA.to_string();
+            voce.prossimo_retry_at = Istante::from_epoch_seconds(
+                ora.epoch_seconds() + backoff_secondi(voce.tentativi_retry, &voce.id),
+            )
+            .to_iso();
+            riprovate.push(id);
+        }
+        riprovate
     }
 
     /// Queues one already-approved action unless `cap` entries are pending.
@@ -599,6 +761,26 @@ fn scratch_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{nome}.{}.{contatore}.tmp", std::process::id()))
 }
 
+/// Retry delay of a waiting entry: `min(30s * 2^tentativi, 300s)` plus a deterministic
+/// 0-20% jitter derived from the request key (same key, same delay).
+pub fn backoff_secondi(tentativi: u32, request_key: &str) -> i64 {
+    let base = RETRY_BASE_SECONDI
+        .saturating_mul(1_i64 << tentativi.min(RETRY_ESPONENTE_MAX))
+        .min(RETRY_TETTO_SECONDI);
+    let jitter = (hash_fnv1a(request_key) % 21) as i64;
+    base + base * jitter / 100
+}
+
+/// FNV-1a 64-bit: stable across runs and platforms, the jitter source.
+fn hash_fnv1a(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// Current UTC time as an ISO 8601 timestamp with seconds precision.
 pub(crate) fn now_utc_iso8601() -> String {
     let secondi = SystemTime::now()
@@ -717,6 +899,7 @@ mod tests {
             approvata_il: "2026-01-01T00:00:00+00:00".to_string(),
             tentativi: 1,
             ultimo_esito: "inviato".to_string(),
+            ..Default::default()
         });
         queue
             .storia
@@ -882,5 +1065,147 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
         assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+    }
+
+    fn coda_con_voce(stato: &str) -> ApprovalQueue {
+        let mut coda = ApprovalQueue::default();
+        coda.voci.push(VoceCoda {
+            id: "s1|change|1.1".to_string(),
+            sessione: "s1".to_string(),
+            progetto: "proj".to_string(),
+            change: "change".to_string(),
+            fetta: "1.1".to_string(),
+            titolo: "Slice".to_string(),
+            stato: stato.to_string(),
+            approvata_il: "2026-01-01T00:00:00+00:00".to_string(),
+            tentativi: 1,
+            ultimo_esito: "inviato".to_string(),
+            ..Default::default()
+        });
+        coda
+    }
+
+    #[test]
+    fn chiusura_una_sola_volta_con_storia_di_metadati() {
+        let mut coda = coda_con_voce(STATO_INVIATA);
+        let ora = Istante::from_iso("2026-01-01T00:10:00+00:00").unwrap();
+        assert!(coda.chiudi_voce("s1|change|1.1", STATO_COMPLETATA, "sessione_conclusa", ora));
+        assert_eq!(coda.voci()[0].stato, STATO_COMPLETATA);
+        assert_eq!(coda.voci()[0].ultimo_esito, "sessione_conclusa");
+        assert_eq!(coda.pendenti(), 0);
+        assert_eq!(coda.storia().len(), 1);
+        assert_eq!(coda.storia()[0].evento, "chiusura");
+        assert!(coda.storia()[0].esito == "sessione_conclusa");
+        // Un esito tardivo non crea una seconda transizione.
+        assert!(!coda.chiudi_voce("s1|change|1.1", STATO_ERRORE, "lease_done", ora));
+        assert_eq!(coda.storia().len(), 1);
+    }
+
+    #[test]
+    fn backoff_cresce_col_tentativo_e_ha_jitter_deterministico() {
+        assert_eq!(backoff_secondi(2, "chiave"), backoff_secondi(2, "chiave"));
+        assert!(backoff_secondi(0, "chiave") >= 30 && backoff_secondi(0, "chiave") <= 36);
+        assert!(backoff_secondi(3, "chiave") <= 360);
+        assert_eq!(backoff_secondi(9, "chiave"), backoff_secondi(4, "chiave"));
+        let jitter: Vec<i64> = (0..8)
+            .map(|n| backoff_secondi(3, &format!("k{n}")))
+            .collect();
+        assert!(
+            jitter.windows(2).any(|w| w[0] != w[1]),
+            "il jitter dipende dalla chiave"
+        );
+    }
+
+    #[test]
+    fn attesa_fissa_la_scadenza_e_riprova_col_backoff() {
+        let mut coda = coda_con_voce(STATO_APPROVATA);
+        let ora = Istante::from_epoch_seconds(1_000_000);
+        assert!(coda.metti_in_attesa(
+            "s1|change|1.1",
+            STATO_COORDINATION_CONFLICT,
+            "conflitto",
+            &["s2".to_string()],
+            ora,
+            CODA_ATTESA_MINUTI,
+        ));
+        let voce = &coda.voci()[0];
+        assert_eq!(voce.stato, STATO_COORDINATION_CONFLICT);
+        assert_eq!(
+            voce.attesa_scadenza,
+            Istante::from_epoch_seconds(1_001_800).to_iso()
+        );
+        assert_eq!(voce.tentativi_retry, 0);
+        assert_eq!(voce.conflitti, vec!["s2".to_string()]);
+        assert_eq!(coda.pendenti(), 0);
+        // Non dovuto prima di prossimo_retry_at, e i retry non estendono la scadenza.
+        assert!(coda.riprova_attese(ora, true).is_empty());
+        let dopo = Istante::from_epoch_seconds(1_000_040);
+        assert_eq!(
+            coda.riprova_attese(dopo, true),
+            vec!["s1|change|1.1".to_string()]
+        );
+        let voce = &coda.voci()[0];
+        assert_eq!(voce.stato, STATO_APPROVATA);
+        assert_eq!(voce.tentativi_retry, 1);
+        assert_eq!(
+            voce.attesa_scadenza,
+            Istante::from_epoch_seconds(1_001_800).to_iso()
+        );
+    }
+
+    #[test]
+    fn attesa_oltre_scadenza_diventa_scaduta_una_volta() {
+        let mut coda = coda_con_voce(STATO_APPROVATA);
+        let ora = Istante::from_epoch_seconds(1_000_000);
+        coda.metti_in_attesa(
+            "s1|change|1.1",
+            STATO_NO_HOST,
+            "nessun host",
+            &[],
+            ora,
+            CODA_ATTESA_MINUTI,
+        );
+        let oltre = Istante::from_epoch_seconds(1_001_801);
+        assert!(coda.riprova_attese(oltre, true).is_empty());
+        assert_eq!(coda.voci()[0].stato, STATO_SCADUTA);
+        assert_eq!(coda.storia().len(), 1);
+        assert!(coda
+            .riprova_attese(Istante::from_epoch_seconds(1_002_000), true)
+            .is_empty());
+        assert_eq!(coda.storia().len(), 1);
+    }
+
+    #[test]
+    fn attesa_non_riprova_senza_cap_o_con_retry_anticipato() {
+        let mut coda = coda_con_voce(STATO_APPROVATA);
+        let ora = Istante::from_epoch_seconds(1_000_000);
+        coda.metti_in_attesa(
+            "s1|change|1.1",
+            STATO_NO_HOST,
+            "nessun host",
+            &[],
+            ora,
+            CODA_ATTESA_MINUTI,
+        );
+        let dopo = Istante::from_epoch_seconds(1_000_040);
+        assert!(coda.riprova_attese(dopo, false).is_empty());
+        assert_eq!(coda.voci()[0].stato, STATO_NO_HOST);
+        assert_eq!(
+            coda.riprova_attese(dopo, true),
+            vec!["s1|change|1.1".to_string()]
+        );
+    }
+
+    #[test]
+    fn riga_vecchia_senza_campi_attesa_si_carica() {
+        let voce: VoceCoda = serde_json::from_value(serde_json::json!({
+            "id": "v1",
+            "stato": "inviata"
+        }))
+        .expect("riga vecchia");
+        assert_eq!(voce.tentativi_retry, 0);
+        assert!(voce.attesa_scadenza.is_empty());
+        assert!(voce.prossimo_retry_at.is_empty());
+        assert!(voce.conflitti.is_empty());
     }
 }

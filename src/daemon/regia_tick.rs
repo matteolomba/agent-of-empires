@@ -272,6 +272,29 @@ fn tick_once(
     }
 
     let mut aggiornata = applica_esito(&coda, &esito)?;
+    let board = stato_board_path(profile)
+        .ok()
+        .and_then(|percorso| BoardState::load_or_default(&percorso).ok())
+        .unwrap_or_default();
+    let ora = ora_attuale();
+    let chiuse = chiudi_voci_terminali(&mut aggiornata, &board, &sessioni, ricordate, ora);
+    if !chiuse.is_empty() {
+        tracing::info!(
+            target: "server.regia_tick",
+            profile,
+            voci = chiuse.len(),
+            "queue entries closed after dispatch outcome"
+        );
+    }
+    let riprovate = aggiornata.riprova_attese(ora, aggiornata.pendenti() < dispatch::CAP_AZIONI);
+    if !riprovate.is_empty() {
+        tracing::info!(
+            target: "server.regia_tick",
+            profile,
+            voci = riprovate.len(),
+            "waiting queue entries retried"
+        );
+    }
     let mut avvia = HerdrAvvia::new(
         profile,
         destinazioni_dispatch(&coda, &registro),
@@ -383,6 +406,77 @@ fn voci_da_scrivere(
             Some((voce.clone(), sessione_id.clone(), sessione.cwd.clone()))
         })
         .collect()
+}
+
+/// Queue entries whose dispatched session reached a terminal outcome.
+///
+/// Local entries close on evidence about their session: `completata` after work
+/// was observed and the session is idle/done or gone, `errore` (`sessione_assente`)
+/// when it was never observed working and is absent, and `scaduta` past the queue
+/// deadline. A session still working is never closed by the deadline. Remote
+/// entries (carrying a fleet lease) never close on absence alone: only the lease
+/// outcome or the deadline does. One transition per entry, metadata-only history.
+fn chiudi_voci_terminali(
+    coda: &mut ApprovalQueue,
+    board: &BoardState,
+    sessioni: &[Sessione],
+    ricordate: &BTreeMap<String, SessioneRicordata>,
+    ora: Istante,
+) -> Vec<String> {
+    let inviate: Vec<VoceCoda> = coda
+        .voci()
+        .iter()
+        .filter(|voce| voce.stato == approvals::STATO_INVIATA)
+        .cloned()
+        .collect();
+    let mut chiuse = Vec::new();
+    for voce in inviate {
+        let sessione_id = board.sessioni_dispatch.get(&voce.id);
+        let sessione = sessione_id.and_then(|id| sessioni.iter().find(|s| &s.id == id));
+        let visto = sessione_id
+            .and_then(|id| ricordate.get(id))
+            .is_some_and(|prima| {
+                matches!(prima.stato, StatoSessione::Working | StatoSessione::Blocked)
+            });
+        let scaduta = Istante::from_iso(&voce.approvata_il).is_some_and(|approvata| {
+            ora.seconds_since(approvata) > supervisor::CODA_SCADENZA_MINUTI * 60
+        });
+        let (stato, esito) = if !voce.lease_id.is_empty() {
+            // Remote: only the lease outcome closes it; a lost lease is expiry.
+            if scaduta {
+                (approvals::STATO_SCADUTA, "lease_scaduto")
+            } else {
+                continue;
+            }
+        } else {
+            match sessione {
+                Some(sessione)
+                    if visto
+                        && matches!(sessione.stato, StatoSessione::Idle | StatoSessione::Done) =>
+                {
+                    (approvals::STATO_COMPLETATA, "sessione_conclusa")
+                }
+                Some(sessione)
+                    if matches!(
+                        sessione.stato,
+                        StatoSessione::Working | StatoSessione::Blocked
+                    ) =>
+                {
+                    continue
+                }
+                Some(_) if scaduta => (approvals::STATO_SCADUTA, "scadenza_coda"),
+                Some(_) => continue,
+                None if visto => (approvals::STATO_COMPLETATA, "sessione_conclusa"),
+                None if sessione_id.is_some() => (approvals::STATO_ERRORE, "sessione_assente"),
+                None if scaduta => (approvals::STATO_SCADUTA, "scadenza_coda"),
+                None => continue,
+            }
+        };
+        if coda.chiudi_voce(&voce.id, stato, esito, ora) {
+            chiuse.push(voce.id.clone());
+        }
+    }
+    chiuse
 }
 
 /// Title and body of one outcome note.
@@ -1283,5 +1377,84 @@ mod tests {
             sessione(StatoSessione::Done),
         ];
         assert_eq!(sessioni_attive(&sessioni), 2);
+    }
+
+    fn coda_inviata(id: &str, lease: &str) -> ApprovalQueue {
+        serde_json::from_value(serde_json::json!({
+            "voci": [{
+                "id": id,
+                "sessione": "s1",
+                "progetto": "proj",
+                "change": "change",
+                "fetta": "1.1",
+                "titolo": "Slice",
+                "testo": "Fai la fetta",
+                "stato": "inviata",
+                "approvata_il": "2026-01-01T00:00:00+00:00",
+                "tentativi": 1,
+                "ultimo_esito": "inviato",
+                "lease_id": lease
+            }]
+        }))
+        .expect("coda inviata")
+    }
+
+    #[test]
+    fn inviata_conclusa_viene_chiusa_e_libera_il_cap() {
+        let mut coda = coda_inviata("v1", "");
+        let mut board = BoardState::default();
+        board.registra_sessione_dispatch("v1", "sess-1");
+        let sessioni = vec![sessione_prova("sess-1", StatoSessione::Idle)];
+        let viste = BTreeMap::from([("sess-1".to_string(), ricordata(StatoSessione::Working))]);
+        let ora = Istante::from_iso("2026-01-01T00:05:00+00:00").unwrap();
+        let chiuse = chiudi_voci_terminali(&mut coda, &board, &sessioni, &viste, ora);
+        assert_eq!(chiuse, vec!["v1".to_string()]);
+        assert_eq!(coda.voci()[0].stato, approvals::STATO_COMPLETATA);
+        assert_eq!(coda.pendenti(), 0);
+        // Nessuna doppia transizione al tick successivo.
+        assert!(chiudi_voci_terminali(&mut coda, &board, &sessioni, &viste, ora).is_empty());
+        assert_eq!(coda.storia().len(), 1);
+    }
+
+    #[test]
+    fn inviata_mai_vista_e_assente_chiude_in_errore() {
+        let mut coda = coda_inviata("v1", "");
+        let mut board = BoardState::default();
+        board.registra_sessione_dispatch("v1", "sess-1");
+        let ora = Istante::from_iso("2026-01-01T00:05:00+00:00").unwrap();
+        let chiuse = chiudi_voci_terminali(&mut coda, &board, &[], &BTreeMap::new(), ora);
+        assert_eq!(chiuse, vec!["v1".to_string()]);
+        assert_eq!(coda.voci()[0].stato, approvals::STATO_ERRORE);
+        assert_eq!(coda.voci()[0].ultimo_esito, "sessione_assente");
+    }
+
+    #[test]
+    fn inviata_remota_assente_non_completa_prima_della_scadenza() {
+        let mut coda = coda_inviata("v1", "lease-1");
+        let mut board = BoardState::default();
+        board.registra_sessione_dispatch("v1", "sess-1");
+        let viste = BTreeMap::from([("sess-1".to_string(), ricordata(StatoSessione::Working))]);
+        let ora = Istante::from_iso("2026-01-01T00:05:00+00:00").unwrap();
+        assert!(chiudi_voci_terminali(&mut coda, &board, &[], &viste, ora).is_empty());
+        assert_eq!(coda.voci()[0].stato, approvals::STATO_INVIATA);
+        let oltre = Istante::from_iso("2026-01-01T01:00:00+00:00").unwrap();
+        assert_eq!(
+            chiudi_voci_terminali(&mut coda, &board, &[], &viste, oltre),
+            vec!["v1".to_string()]
+        );
+        assert_eq!(coda.voci()[0].stato, approvals::STATO_SCADUTA);
+        assert_eq!(coda.voci()[0].ultimo_esito, "lease_scaduto");
+    }
+
+    #[test]
+    fn inviata_oltre_scadenza_diventa_scaduta() {
+        let mut coda = coda_inviata("v1", "");
+        let mut board = BoardState::default();
+        board.registra_sessione_dispatch("v1", "sess-1");
+        let sessioni = vec![sessione_prova("sess-1", StatoSessione::Idle)];
+        let ora = Istante::from_iso("2026-01-01T01:00:00+00:00").unwrap();
+        let chiuse = chiudi_voci_terminali(&mut coda, &board, &sessioni, &BTreeMap::new(), ora);
+        assert_eq!(chiuse, vec!["v1".to_string()]);
+        assert_eq!(coda.voci()[0].stato, approvals::STATO_SCADUTA);
     }
 }
