@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { retryDelayMs } from "../lib/wsBackoff";
+import { useLatestRef } from "./useLatestRef";
+
 import {
   fetchRegiaApprovazioni,
   fetchRegiaBoard,
@@ -39,6 +42,10 @@ export function useRegiaBoard() {
   const [approvazioni, setApprovazioni] = useState<RegiaApprovazioniResponse | null>(null);
   const [azioneBusy, setAzioneBusy] = useState<Record<string, string>>({});
   const [esiti, setEsiti] = useState<Record<string, EsitoAzione>>({});
+  const [dragging, setDragging] = useState(false);
+  const [aggiornatoIl, setAggiornatoIl] = useState<string | null>(null);
+  const draggingRef = useLatestRef(dragging);
+  const pendingStream = useRef(false);
   const mounted = useRef(true);
 
   const load = useCallback((): Promise<void> => {
@@ -50,6 +57,7 @@ export function useRegiaBoard() {
           if (data) {
             setBoard(data);
             setError(null);
+            setAggiornatoIl(new Date().toLocaleTimeString());
           } else {
             setError("The board could not be loaded.");
           }
@@ -80,6 +88,72 @@ export function useRegiaBoard() {
       mounted.current = false;
     };
   }, [load, loadProjects, loadApprovazioni]);
+
+  // The board stream: signals only, one EventSource at a time, closed while
+  // the page is hidden and reopened with the shared backoff after a drop.
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    let source: EventSource | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    let stopped = false;
+
+    const apri = () => {
+      if (stopped || document.visibilityState === "hidden") return;
+      source = new EventSource("/api/regia/board/stream");
+      source.addEventListener("board", () => {
+        if (draggingRef.current) {
+          pendingStream.current = true;
+          return;
+        }
+        void load();
+        void loadApprovazioni();
+      });
+      source.onopen = () => {
+        attempt = 0;
+      };
+      source.onerror = () => {
+        source?.close();
+        source = null;
+        if (stopped) return;
+        attempt += 1;
+        timer = setTimeout(apri, retryDelayMs(attempt));
+      };
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        source?.close();
+        source = null;
+        clearTimeout(timer);
+        timer = undefined;
+      } else if (source === null) {
+        attempt = 0;
+        apri();
+      }
+    };
+
+    apri();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      source?.close();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [draggingRef, load, loadApprovazioni]);
+
+  /** Starts a drag: stream signals wait for its end. */
+  const inizioDrag = useCallback(() => setDragging(true), []);
+
+  /** Ends a drag and applies a signal that arrived meanwhile. */
+  const fineDrag = useCallback(() => {
+    setDragging(false);
+    if (!pendingStream.current) return;
+    pendingStream.current = false;
+    void load();
+    void loadApprovazioni();
+  }, [load, loadApprovazioni]);
 
   /** Queues one action for a card or a knowledge item; the click is the recorded approval. */
   const inviaAzione = useCallback(
@@ -175,6 +249,9 @@ export function useRegiaBoard() {
     loading,
     error,
     busy,
+    aggiornatoIl,
+    inizioDrag,
+    fineDrag,
     sposta,
     reimposta,
     annulla,

@@ -46,6 +46,10 @@ interface Props {
   onSposta: (card: { progetto: string; change: string }, colonna: RegiaColonna) => void;
   onReimposta: (card: { progetto: string; change: string }) => void;
   onAzione: (card: { progetto: string; change: string }, azione: string, modello: string) => void;
+  /** A drag starts: the board hook holds stream signals until its end. */
+  onDragStart: () => void;
+  /** A drag ends or is cancelled: held signals are applied. */
+  onDragEnd: () => void;
 }
 
 /** One card's identity, as dnd-kit data carries it. */
@@ -74,6 +78,8 @@ export function BoardTab({
   onSposta,
   onReimposta,
   onAzione,
+  onDragStart,
+  onDragEnd,
 }: Props) {
   const [preview, setPreview] = useState<{ progetto: string; change: string } | null>(null);
   const [annuncio, setAnnuncio] = useState<string | null>(null);
@@ -82,7 +88,8 @@ export function BoardTab({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    onDragEnd();
     if (!over || locked) return;
     const dati: unknown = active.data.current?.card;
     if (!isCardTarget(dati)) return;
@@ -106,7 +113,9 @@ export function BoardTab({
         collisionDetection={closestCenter}
         measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
         accessibility={{ announcements: ANNOUNCEMENTS }}
-        onDragEnd={onDragEnd}
+        onDragStart={onDragStart}
+        onDragCancel={onDragEnd}
+        onDragEnd={handleDragEnd}
       >
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
           {REGIA_COLONNE.map((colonna) => {

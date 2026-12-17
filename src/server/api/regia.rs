@@ -7,6 +7,7 @@
 //! Authentication is the server-wide middleware, so the v1 guards (token
 //! outside localhost, Origin) apply unchanged.
 
+use std::convert::Infallible;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,10 +17,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::{
     extract::{Query, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     Json,
 };
 use serde::{Deserialize, Serialize};
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 use super::{api_error, AppState};
 use crate::cli::regia::{RegiaConfig, CONFIG_FILE};
@@ -703,6 +708,20 @@ pub async fn regia_scan(State(state): State<Arc<AppState>>, RawQuery(raw): RawQu
             )
         }
     }
+}
+
+/// `GET /api/regia/board/stream`: board change signals as Server-Sent Events.
+///
+/// The event carries no snapshot: the client reloads `/api/board` and the
+/// queue, so the stream stays small and the state keeps one owner.
+#[tracing::instrument(target = "http.api.regia", skip_all)]
+pub async fn board_stream() -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let stream = BroadcastStream::new(crate::regia::events::subscribe()).map(|event| {
+        // A lagged reader lost signals but not the meaning: something changed.
+        let _ = event;
+        Ok(Event::default().event("board").data("aggiorna"))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 /// Query of `GET /api/regia/change-file`.

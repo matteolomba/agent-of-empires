@@ -77,12 +77,38 @@ function stubFetch(overrides: Record<string, () => Response | Promise<Response>>
   return fetchMock;
 }
 
+/** Minimal EventSource stand-in: instances are driven by the tests. */
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  url: string;
+  closed = false;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  private handlers = new Map<string, () => void>();
+  constructor(url: string) {
+    this.url = url;
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener(type: string, handler: () => void) {
+    this.handlers.set(type, handler);
+  }
+  close() {
+    this.closed = true;
+  }
+  emit(type: string) {
+    this.handlers.get(type)?.();
+  }
+}
+
 const posted = (calls: readonly unknown[][], path: string) =>
   calls
     .filter(([url, init]) => url === path && (init as RequestInit | undefined)?.method === "POST")
     .map(([, init]) => JSON.parse((init as RequestInit).body as string));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  FakeEventSource.instances = [];
+});
 
 describe("useRegiaBoard", () => {
   it("loads the board, the projects and the queue on mount", async () => {
@@ -202,6 +228,76 @@ describe("useRegiaBoard", () => {
     expect(result.current.esiti[cardKey(uno)]?.errore).toBe(false);
     expect(result.current.esiti[cardKey(due)]?.errore).toBe(false);
     expect(result.current.azioneBusy).toEqual({});
+  });
+
+  it("opens the board stream and reloads on a signal", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const fetchMock = stubFetch();
+    const { result } = renderHook(() => useRegiaBoard());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(FakeEventSource.instances[0]?.url).toBe("/api/regia/board/stream");
+
+    const calls = () => fetchMock.mock.calls.filter(([url]) => url === "/api/board").length;
+    const prima = calls();
+    act(() => FakeEventSource.instances[0]!.emit("board"));
+    await waitFor(() => expect(calls()).toBe(prima + 1));
+  });
+
+  it("closes the stream while the page is hidden and reopens it", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    stubFetch();
+    renderHook(() => useRegiaBoard());
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(1));
+
+    let stato: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => stato });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(FakeEventSource.instances[0]?.closed).toBe(true);
+
+      stato = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(FakeEventSource.instances[1]).toBeDefined();
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
+  it("reconnects with the shared backoff after an error", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    stubFetch();
+    renderHook(() => useRegiaBoard());
+    await waitFor(() => expect(FakeEventSource.instances.length).toBe(1));
+
+    vi.useFakeTimers();
+    try {
+      act(() => FakeEventSource.instances[0]!.onerror?.());
+      expect(FakeEventSource.instances[0]?.closed).toBe(true);
+      act(() => vi.advanceTimersByTime(200));
+      expect(FakeEventSource.instances.length).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("defers a stream signal while a card is dragged", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const fetchMock = stubFetch();
+    const { result } = renderHook(() => useRegiaBoard());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    const calls = () => fetchMock.mock.calls.filter(([url]) => url === "/api/board").length;
+    const prima = calls();
+    act(() => result.current.inizioDrag());
+    act(() => FakeEventSource.instances[0]!.emit("board"));
+    expect(calls()).toBe(prima);
+
+    act(() => result.current.fineDrag());
+    await waitFor(() => expect(calls()).toBe(prima + 1));
   });
 
   it("undoes the last move through the server", async () => {

@@ -13,6 +13,7 @@ pub mod board_state;
 pub mod coordination;
 pub mod cutover;
 pub mod dispatch;
+pub mod events;
 pub mod omp_metrics;
 pub mod registry;
 pub mod setup;

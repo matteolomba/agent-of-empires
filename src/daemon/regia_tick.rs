@@ -142,6 +142,8 @@ async fn aggiorna_snapshot_knowledge(state: &AppState, client: &ClientBrain) {
             snapshot.errore = Some(error.to_string());
         }
     }
+    drop(snapshot);
+    crate::regia::events::board_changed();
 }
 
 /// Fetches the dispatch context (knowledge/memory references) of every

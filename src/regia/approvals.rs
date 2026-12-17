@@ -369,6 +369,8 @@ impl ApprovalQueue {
         })();
         if esito.is_err() {
             let _ = fs::remove_file(&tmp);
+        } else {
+            crate::regia::events::board_changed();
         }
         esito
     }

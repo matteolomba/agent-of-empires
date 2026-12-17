@@ -50,6 +50,9 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
     approvazioni,
     azioneBusy,
     esiti,
+    aggiornatoIl,
+    inizioDrag,
+    fineDrag,
     inviaAzione,
     ricaricaApprovazioni,
   } = useRegiaBoard();
@@ -118,6 +121,7 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
             </option>
           ))}
         </select>
+        {aggiornatoIl && <span className="text-meta text-text-dim">updated {aggiornatoIl}</span>}
         <button type="button" className={BUTTON_SECONDARY_SM} onClick={() => void ricarica()} disabled={busy}>
           Refresh
         </button>
@@ -187,6 +191,8 @@ export function RegiaBoardView({ readOnly = false, cityhall = false }: Props) {
               onSposta={(card, colonna) => void sposta(card, colonna)}
               onReimposta={(card) => void reimposta(card)}
               onAzione={(card, azione, modello) => void inviaAzione(card, azione, modello)}
+              onDragStart={inizioDrag}
+              onDragEnd={fineDrag}
             />
           )}
           {params.tab === "knowledge" &&

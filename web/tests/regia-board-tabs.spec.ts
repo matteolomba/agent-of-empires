@@ -62,6 +62,10 @@ test.beforeEach(async ({ page }) => {
   );
   await page.route("**/api/regia/approvazioni", (r) => r.fulfill({ json: approvazioni }));
   await page.route("**/api/regia/scan*", (r) => r.fulfill({ json: { segnalazioni: [] } }));
+  // The board stream stays open; a closed body only makes the client retry.
+  await page.route("**/api/regia/board/stream", (r) =>
+    r.fulfill({ status: 200, contentType: "text/event-stream", body: "" }),
+  );
 });
 
 test("restores tab, project filter and archive window from the URL", async ({ page }) => {
