@@ -49,6 +49,10 @@ pub struct BoardCard {
     pub change: String,
     /// Project directory name.
     pub progetto: String,
+    /// Change directory, for the web's plan and change-file links. Absent on
+    /// servers that predate the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     /// Lifecycle state, as the v1 wire string.
     pub stato: Stato,
     /// Next unchecked slice number, or `-` when every slice is done.
@@ -188,6 +192,7 @@ impl BoardCard {
         Self {
             change: voce.id.clone(),
             progetto: voce.progetto.clone(),
+            path: Some(voce.change_path.clone()),
             stato: voce.stato,
             fetta,
             sessioni: Vec::new(),
@@ -554,6 +559,36 @@ mod tests {
         assert!(body.colonne.pianificato.is_empty());
         assert_eq!(body.archiviate.totale, 3);
         assert!(body.fonti.is_empty());
+    }
+
+    #[test]
+    fn board_card_carries_the_change_path_and_omits_it_when_absent() {
+        let registry = Registry {
+            schema: 1,
+            voci: vec![voce(
+                "alpha",
+                "one",
+                Stato::InCorso,
+                vec![fetta("1.1", false)],
+            )],
+        };
+        let mut body = BoardResponse::from_parts(registry, archived(0));
+
+        let card = &body.colonne.in_corso[0];
+        assert_eq!(
+            card.path.as_deref(),
+            Some("/progetti/alpha/openspec/changes/one")
+        );
+        assert_eq!(
+            serde_json::to_value(card).unwrap()["path"],
+            "/progetti/alpha/openspec/changes/one"
+        );
+
+        body.colonne.in_corso[0].path = None;
+        assert!(serde_json::to_value(&body.colonne.in_corso[0])
+            .unwrap()
+            .get("path")
+            .is_none());
     }
 
     #[test]
